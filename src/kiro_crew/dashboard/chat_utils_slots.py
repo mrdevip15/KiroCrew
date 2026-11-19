@@ -99,6 +99,10 @@ def tighten_live_slot_memory_mode(
     changed = tightened != current_mode
     if changed:
         current.memory_mode = tightened
+        if getattr(current, "is_restricted", False):
+            from kiro_crew.dashboard.waiting_on_you import live_mode_tightened
+
+            live_mode_tightened(state, name, getattr(current, "created_at", name))
     _resettle_restricted_key(state, name)
     return changed
 

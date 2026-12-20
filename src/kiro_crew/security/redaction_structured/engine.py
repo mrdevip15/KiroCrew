@@ -31,9 +31,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from .armour import detect_armour
-from .charsets import ascii_lower, cached
+from .charsets import _even_run_before, ascii_lower, cached, open_json_escape
 from .encoded import detect_encoded
-from .headers import detect_headers
+from .headers import _HOLD_MAX, RAW_OFFSETS, detect_headers, raw_len
 from .identifier_values import detect_identifier_values
 from .identifiers import (
     ObjectNamePlan,
@@ -42,7 +42,7 @@ from .identifiers import (
     detect_urls,
     object_name_plan,
 )
-from .known_key import detect_known_keys
+from .known_key import detect_known_keys, normalise
 from .model import (
     CONTAINABLE_DETECTORS,
     IDENTIFIER,
@@ -50,9 +50,11 @@ from .model import (
     PLAN_TAGS,
     SECRET,
     TAG,
+    TAIL_LINE,
     Hit,
     Span,
 )
+from .readings import JSON_READING, json_reading
 from .table import TABLE, StructureRow, Table
 from .tokens import detect_formats, detect_jose, detect_pairs
 
@@ -83,7 +85,271 @@ def scan(
 
     ``depth`` counts the decodes the encoded detector went through to reach ``text``.
     ``armour_from`` is where the private-key scan starts (:func:`.armour.detect_armour`).
+
+    A text holding a backslash is also read as its JSON strings decode
+    (:func:`.readings.json_reading`), each hit there moved back onto the text. A stream
+    window (not *final*) that ends in what may still become an escape is read that way
+    only up to its backslash, so a value read up to there is held, not ended there.
+    Inside :func:`.readings.escapes_as_written` the text is read as written only.
     """
+    decoded = JSON_READING.get()
+    result = _scan(text, final, origin, table, depth, armour_from, decoded)
+    if not decoded or "\\" not in text:
+        return result
+    cut = len(text) if final else open_json_escape(text)
+    view, to_text, struck = json_reading(text[:cut])
+    if view == text:
+        return result
+
+    def at(offset: int) -> int:
+        # The first view offset at or after a text offset.
+        return bisect.bisect_left(range(len(view)), offset, key=to_text)
+
+    def start(offset: int) -> int:
+        offset = to_text(offset)
+        return struck.get(offset, offset)
+
+    # The quotes a Secret of the text as written ends at: a value that ends in its own
+    # backslash there (``secret="x\\"/>``) ends there in this reading too.
+    closes = sorted(
+        {h.end for h in result.hits if h.tier == SECRET and text[h.end : h.end + 1] == '"'}
+    )
+
+    def end(offset: int, begin: int) -> int:
+        # A value read in the view stops at a quote that ends a JSON string or at one of
+        # ``closes``.
+        # One that runs to the end of a view cut before an open escape runs to the end,
+        # but after a lone backslash, which may still end it (``\\"``), only once it is
+        # held past twice the hold bound.
+        stop = to_text(offset - 1) + 1 if offset else 0
+        if offset == len(view) and (text[-1] != "\\" or len(text) - begin > 2 * _HOLD_MAX):
+            stop = len(text)
+        i = bisect.bisect_right(closes, begin)
+        stop = min(stop, closes[i]) if i < len(closes) else stop
+        quote = text.find('"', begin, stop)
+        while quote != -1 and not _even_run_before(text, quote):
+            quote = text.find('"', quote + 1, stop)
+        return stop if quote == -1 else quote
+
+    outer = RAW_OFFSETS.get()
+
+    def to_raw(offset: int) -> int:
+        # A view offset in the raw text: this text's, or the one it is a view of.
+        offset = start(offset) if offset < len(view) else cut
+        return outer[1](offset) if outer is not None and outer[0] == text else offset
+
+    token = RAW_OFFSETS.set((view, to_raw))
+    try:
+        more = _scan(view, final, at(origin), table, depth, at(armour_from) if armour_from else 0)
+    finally:
+        RAW_OFFSETS.reset(token)
+    slashes = []
+    slash = text.find("\\")
+    while slash != -1:
+        slashes.append(slash)
+        slash = text.find("\\", slash + 1)
+    breaks = []
+    brk = view.find("\n")
+    while brk != -1:
+        breaks.append(brk)
+        brk = view.find("\n", brk + 1)
+
+    def on_a_quote_only(h: Hit, end: int) -> bool:
+        # A hit on a line the reading starts at a quote (a JSON string's), with no escape
+        # from that quote to the hit's end: there the reading differs from the text only
+        # by that quote, which a stream that has seen no escape yet reads as written.
+        i = bisect.bisect_left(breaks, h.start)
+        line = breaks[i - 1] if i else -1
+        if line == -1 or text[start(line)] != '"':
+            return False
+        i = bisect.bisect_left(slashes, start(line))
+        return i == len(slashes) or slashes[i] >= end
+
+    moved = [
+        replace(
+            h,
+            start=begin,
+            end=stop,
+            anchor=start(h.anchor) if h.anchor >= 0 else -1,
+            quoted=h.tier == SECRET and _member_number(text, begin, stop),
+        )
+        for h in more.hits
+        for begin in (start(h.start),)
+        for stop in (end(h.end, begin),)
+        if begin < stop and not (h.tier == SECRET and on_a_quote_only(h, stop))
+    ]
+    # An Identifier the reading reads (a URL whose ``\\/`` it decodes) drops a Secret of
+    # that reading, never one the text as written reads.
+    raw = sorted((h.start, h.end) for h in result.hits if h.tier == SECRET)
+    starts = [s for s, _ in raw]
+
+    def over_raw(h: Hit) -> bool:
+        i = bisect.bisect_left(starts, h.start)
+        while i < len(raw) and raw[i][0] < h.end:
+            if raw[i][1] <= h.end:
+                return True
+            i += 1
+        return False
+
+    hits = list(result.hits) + [
+        h for h in moved if not (h.tier == IDENTIFIER and h.structural and over_raw(h))
+    ]
+
+    def first(a: int | None, b: int | None) -> int | None:
+        b = None if b is None else max(start(b), origin)
+        return b if a is None else a if b is None else min(a, b)
+
+    blocks = tuple(
+        sorted(
+            {
+                *result.armour_blocks,
+                *((start(b), to_text(e - 1) + 1) for b, e in more.armour_blocks),
+            }
+        )
+    )
+    return ScanResult(
+        hits,
+        first(result.open_from, more.open_from),
+        first(result.replace_open_from, more.replace_open_from),
+        blocks,
+    )
+
+
+#: The digits of a JSON number, and the blanks JSON allows.
+_DIGITS = frozenset("0123456789")
+_JSON_BLANKS = " \t\r\n"
+
+
+def _digits_end(text: str, at: int, stop: int) -> int:
+    while at < stop and text[at] in _DIGITS:
+        at += 1
+    return at
+
+
+def _json_number(text: str, begin: int, stop: int) -> bool:
+    """Whether ``text[begin:stop]`` is a number by JSON's grammar: an optional ``-``,
+    ``0`` or digits not led by ``0``, an optional fraction and an optional exponent."""
+    at = begin + (begin < stop and text[begin] == "-")
+    if at >= stop or text[at] not in _DIGITS:
+        return False
+    at = at + 1 if text[at] == "0" else _digits_end(text, at, stop)
+    if at < stop and text[at] == ".":
+        at, start = _digits_end(text, at + 1, stop), at + 1
+        if at == start:
+            return False
+    if at < stop and text[at] in "eE":
+        at += 1 + (at + 1 < stop and text[at + 1] in "+-")
+        start = at
+        at = _digits_end(text, at, stop)
+        if at == start:
+            return False
+    return at == stop
+
+
+def _member_number(text: str, begin: int, stop: int) -> bool:
+    """Whether ``text[begin:stop]`` is a whole unquoted JSON number that is a member's
+    value: a number by JSON's grammar, after a ``:`` that follows a quote ending a JSON
+    string, and before the end of the text, a blank or one of ``,}]``. A number inside
+    a string has no such quote before its ``:``."""
+    if not _json_number(text, begin, stop):
+        return False
+    if stop < len(text) and text[stop] not in ",}]" + _JSON_BLANKS:
+        return False
+    at = begin - 1
+    while at >= 0 and text[at] in _JSON_BLANKS:
+        at -= 1
+    if at < 0 or text[at] != ":":
+        return False
+    at -= 1
+    while at >= 0 and text[at] in _JSON_BLANKS:
+        at -= 1
+    return at >= 0 and text[at] == '"' and _even_run_before(text, at)
+
+
+def _escaped_members(
+    text: str, final: bool, table: Table, depth: int, written: list[Hit]
+) -> tuple[list[Hit], list[int]]:
+    """A Secret over the string value of each member whose name holds an escape and decodes
+    to a credential's label (:func:`_labels`), up to its closing quote as written, when that
+    member with its name written plainly holds a Secret the text as written does not mask;
+    named by the strongest such Secret (:meth:`.model.Hit.rank_key`). It covers the value
+    outside each Secret the text as written masks (what :func:`resolve` keeps of *written*),
+    which keeps its own span and rule; its detector, ``member``, is not one an Identifier
+    holding a part of it drops. A value of ``_HOLD_MAX`` or more is masked so without
+    asking, as ``labelled.secret``. A stream holds the value up to ``_HOLD_MAX``, then drops
+    its line, as a header value."""
+    quotes, q = [], text.find('"')
+    while q != -1:
+        if _even_run_before(text, q):
+            quotes.append(q)
+        q = text.find('"', q + 1)
+    hits: list[Hit] = []
+    # The Secrets the text as written masks, apart and in text order, read once a member
+    # needs them: a raw hit ``resolve`` drops (one an ARN holds) masks nothing.
+    kept: list[list[tuple[int, int]]] = []
+
+    def masked() -> list[tuple[int, int]]:
+        if not kept:
+            kept.append([(h.start, h.end) for h in resolve(written) if h.tier == SECRET])
+        return kept[0]
+
+    def covered(start: int, end: int) -> bool:
+        # Whether one Secret the text as written masks holds ``text[start:end]``.
+        spans = masked()
+        i = bisect.bisect_right(spans, start, key=lambda s: s[0]) - 1
+        return i >= 0 and spans[i][1] >= end
+
+    for i, (a, b, v) in enumerate(zip(quotes, quotes[1:], quotes[2:])):
+        if text.find("\\", a, b) == -1 or text[b + 1 : v].strip(_JSON_BLANKS) != ":":
+            continue
+        end = quotes[i + 3] if i + 3 < len(quotes) else len(text)
+        name = json_reading(text[a + 1 : b])[0]
+        if normalise(name) not in cached(table, _labels) or end == v + 1:
+            continue
+        held = not final and end == len(text)
+        rule = "labelled.secret"
+        if raw_len(text, v + 1, end) < _HOLD_MAX:
+            if held:
+                return hits, [v + 1]
+            member = scan('"' + name + text[b : end + 1], final=True, table=table, depth=depth)
+            shift = b - 1 - len(name)
+            found = [
+                h
+                for h in resolve(member.hits)
+                if h.tier == SECRET and not covered(h.start + shift, h.end + shift)
+            ]
+            if not found:
+                continue
+            rule = min(found, key=Hit.rank_key).rule_id
+        spans = masked()
+        at, k = v + 1, bisect.bisect_right(spans, v + 1, key=lambda s: s[1])
+        while not held and k < len(spans) and spans[k][0] < end:
+            if spans[k][0] > at:
+                hits.append(Hit(at, spans[k][0], rule, SECRET, "member", "known_key"))
+            at, k = spans[k][1], k + 1
+        if at < end:
+            hits.append(Hit(at, end, rule, SECRET, "member", "known_key", tail=TAIL_LINE * held))
+    return hits, []
+
+
+def _labels(table: Table) -> frozenset[str]:
+    """Each known key and API-key, Authorization or Cookie header name, normalised. It only
+    names a candidate: the member's rule is what its plain name reads (:func:`_escaped_members`)."""
+    names = [r.names for r in table.headers if r.reader in ("header", "cookie")]
+    names += [r.keys for r in table.known_keys]
+    return frozenset(normalise(n) for row in names for n in row)
+
+
+def _scan(
+    text: str,
+    final: bool,
+    origin: int,
+    table: Table,
+    depth: int,
+    armour_from: int,
+    members: bool = False,
+) -> ScanResult:
+    """:func:`scan` of *text* as written, with its escaped *members* (:func:`_escaped_members`)."""
     hits: list[Hit] = []
     opens: list[int] = []
     # One lowered copy, shared by every case-insensitive reader.
@@ -122,6 +388,10 @@ def scan(
         opens += op
     for plan in cached(table.structures, _object_name_plans):
         found, op = detect_object_names(text, plan, final)
+        hits += found
+        opens += op
+    if members and "\\" in text:
+        found, op = _escaped_members(text, final, table, depth, hits)
         hits += found
         opens += op
 
@@ -267,18 +537,24 @@ def _merge(cluster: list[Hit], end: int) -> Hit:
     start = min(h.start for h in cluster)
     tail = next((h.tail for h in cluster if h.tail and h.end == end), "")
     anchors = [h.anchor for h in cluster if h.anchor >= 0]
-    return replace(best, start=start, end=end, tail=tail, anchor=min(anchors, default=-1))
+    # Quoted only when every member is: each covers the same whole number, and a hit the
+    # text as written reads keeps the bare mask.
+    quoted = all(h.quoted for h in cluster)
+    return replace(
+        best, start=start, end=end, tail=tail, anchor=min(anchors, default=-1), quoted=quoted
+    )
 
 
 def render(text: str, resolved: list[Hit], lo: int, hi: int) -> str:
-    """``text[lo:hi]`` with every Secret hit inside it replaced by the tag."""
+    """``text[lo:hi]`` with every Secret hit inside it replaced by the tag, written as
+    a JSON string for a quoted hit (:attr:`.model.Hit.quoted`)."""
     out: list[str] = []
     pos = lo
     for h in resolved:
         if h.tier != SECRET or h.start < lo or h.end > hi:
             continue
         out.append(text[pos : h.start])
-        out.append(TAG)
+        out.append(f'"{TAG}"' if h.quoted else TAG)
         pos = h.end
     out.append(text[pos:hi])
     return "".join(out)

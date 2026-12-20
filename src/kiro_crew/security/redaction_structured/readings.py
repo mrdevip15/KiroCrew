@@ -42,12 +42,17 @@ reads text with ``str`` methods.
 
 from __future__ import annotations
 
+import bisect
 import functools
 import string
 import unicodedata
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE_RUN_RE
+
+from .charsets import BACKSLASHES_MAX
 
 Reading = tuple[str, Callable[[int], int], dict[int, int]]
 
@@ -271,3 +276,129 @@ def joined_reading(
         {},
         tuple(unexamined),
     )
+
+
+#: Whether ``engine.scan`` reads a text's JSON strings decoded too; off inside
+#: :func:`escapes_as_written`. Task-local, so one caller's scope reaches no other task.
+JSON_READING: ContextVar[bool] = ContextVar("kirocrew_redaction_json_reading", default=True)
+
+
+@contextmanager
+def escapes_as_written() -> Iterator[None]:
+    """Run the enclosed scans on the text as written only: ``engine.scan`` reads no
+    :func:`json_reading` and no escaped member name. For a caller that undoes the escapes
+    itself, one level at a time, and decides from what the scan finds in each level and
+    in each form it builds (``decisions.scan_text``, ``credential_cut``). Re-entrant."""
+    token = JSON_READING.set(False)
+    try:
+        yield
+    finally:
+        JSON_READING.reset(token)
+
+
+#: The character each JSON string escape after its backslash stands for, but ``\u``.
+_JSON_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f", '"': '"', "\\": "\\"}
+_JSON_ESCAPES["/"] = "/"
+_HEX = frozenset(string.hexdigits)
+
+
+def json_reading(text: str) -> Reading:
+    """Read *text* as the JSON strings it holds would decode.
+
+    Each escape (``\\n``, ``\\u00e9``, a surrogate pair, ``\\"``, ``\\\\``, ``\\/``) is the
+    one character it stands for, and a quote that opens a JSON value (after ``:``,
+    ``[`` or ``,``) or a member name (after ``{``) is a line break, decided from the text
+    before it only, so the value starts a line as its decoded text does. An escape maps
+    back onto its last character and ``struck`` takes a hit that starts there back to its
+    backslash, so a hit covers each whole escape it reads.
+    """
+    parts: list[str] = []
+    marks: list[int] = []
+    lasts: list[int] = []
+    shifts: list[int] = []
+    struck: dict[int, int] = {}
+    at = size = shift = 0
+    n = len(text)
+
+    def plain(stop: int) -> None:
+        nonlocal at, size
+        piece = text[at:stop]
+        q = piece.find('"')
+        if q != -1:
+            out = list(piece)
+            while q != -1:
+                k = at + q - 1
+                while k >= 0 and text[k] in " \t\r\n":
+                    k -= 1
+                if k >= 0 and text[k] in ":[,{":
+                    out[q] = "\n"
+                q = piece.find('"', q + 1)
+            piece = "".join(out)
+        parts.append(piece)
+        size += stop - at
+        at = stop
+
+    j = text.find("\\")
+    while j != -1:
+        r = j
+        while r < n and text[r] == "\\":
+            r += 1
+        plain(j)
+        if r - j >= BACKSLASHES_MAX:
+            parts.append(text[j : r - 1])
+            size += r - 1 - j
+            at = j = r - 1
+        while j < r:
+            c, k = text[j + 1 : j + 2], 2
+            ch = _JSON_ESCAPES.get(c, "")
+            if c == "u" and len(hex4 := text[j + 2 : j + 6]) == 4 and set(hex4) <= _HEX:
+                ch, k = chr(int(hex4, 16)), 6
+                lo = text[j + 8 : j + 12] if text[j + 6 : j + 8] == "\\u" else ""
+                if "\ud800" <= ch < "\udc00" and len(lo) == 4 and set(lo) <= _HEX:
+                    low = int(lo, 16)
+                    if 0xDC00 <= low < 0xE000:
+                        ch, k = chr(0x10000 + (ord(ch) - 0xD800) * 0x400 + low - 0xDC00), 12
+            if c == '"' and _ends_member_name(text, j + 2):
+                ch = "\n"
+            if not ch:
+                k = 1
+                parts.append("\\")
+            else:
+                parts.append(ch)
+                marks.append(size)
+                lasts.append(j + k - 1)
+                struck[j + k - 1] = j
+                shift += k - 1
+                shifts.append(shift)
+            size += 1
+            j += k
+            at = j
+        j = text.find("\\", at)
+    plain(n)
+    view = "".join(parts)
+    if not marks and view == text:
+        return text, lambda offset: offset, {}
+
+    def to_text(offset: int) -> int:
+        i = bisect.bisect_right(marks, offset) - 1
+        if i >= 0 and marks[i] == offset:
+            return lasts[i]
+        return offset + (shifts[i] if i >= 0 else 0)
+
+    return view, to_text, struck
+
+
+def _ends_member_name(text: str, i: int) -> bool:
+    """Whether the escaped quote before ``text[i]`` ends a member name (blanks, then
+    ``:`` or ``=``) whose value no escaped quote opens: an expression there
+    (``{\\"X-API-Key\\": os.environ[...]}``) is code, not a header line. A text that
+    ends before the value (a stream's look-behind) may still open it with one."""
+    i = _past_blanks(text, i)
+    j = _past_blanks(text, i + 1)
+    return text[i : i + 1] in (":", "=") and not '\\"'.startswith(text[j : j + 2])
+
+
+def _past_blanks(text: str, i: int) -> int:
+    while text[i : i + 1] in (" ", "\t"):
+        i += 1
+    return i

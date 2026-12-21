@@ -23,9 +23,15 @@ from kiro_crew.crew_log.schema import (
     require_entry_line,
     serialize,
 )
-from kiro_crew.crew_log.store_paths import _lock_path, _open_lock, logger
+from kiro_crew.crew_log.store_paths import (
+    _lock_path,
+    _open_lock,
+    logger,
+    newest_segment,
+    segment_path_for,
+)
 from kiro_crew.crew_log.store_segment_reads import _parses_to_object, _scan_tail
-from kiro_crew.crew_log.store_segment_writes import _append_line, _truncate
+from kiro_crew.crew_log.store_segment_writes import _append_line, _settle_residue, _truncate
 from kiro_crew.jsonl_util import UnreadableRecord, strict_raw_records
 
 
@@ -445,7 +451,14 @@ def _close_interrupted_tail(
     if kind != KIND_SESSION:
         return 0
     with _open_lock(_lock_path(kind, unit_id)):
+        # Another handle may have started a new segment since the caller chose *path*;
+        # the closers must follow the newest one or they reuse its seqs.
+        path = newest_segment(path.parent, nonempty=True) or path
+        if _settle_residue(path):
+            path = newest_segment(path.parent, nonempty=True) or path
         tail = _scan_tail(path)
+        target = segment_path_for(path.parent, tail.last_seq + 1)
+        _settle_residue(target)
         if tail.empty:
             return 0
         if tail.torn_offset is not None:
@@ -454,6 +467,7 @@ def _close_interrupted_tail(
         # Check the fold before any content-aware repair. A damaged completion can
         # look exactly like an open turn once the ordinary reader skips it, and a
         # closer appended from that fold would state an outcome no writer observed.
+        # Rolls happen at turn boundaries, so the interrupted turn is here.
         opened, skipped = _open_tail(path, child_gone=child_gone)
         if skipped is not None:
             _refuse_content_repair(unit_id, skipped)

@@ -26,7 +26,8 @@ from test_sandbox_argv_profile import _require_live_sandbox_exec
 from conftest import forget_env_at_teardown
 from kiro_crew.cli_commands import _cron_preview
 from kiro_crew.sandbox import SandboxUnavailableError
-from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET, github_classic
+from kiro_crew.security.redaction_structured.model import TEXT_AFTER_TAG
+from kiro_crew.testing.synthetic_credentials import ALNUM, SAMPLE_AWS_SECRET, github_classic, synth
 from kiro_crew.testing.wait import default_timeout
 
 #: A GitHub token with a valid checksum: the scan refuses a call that carries it.
@@ -611,6 +612,25 @@ class TestCronPreviewNotifyParity:
         # Routing surfaced, not swallowed: preview is how you confirm where it goes.
         assert "origin" in out
         assert "Error" not in out
+
+    def test_notify_kwargs_beside_a_cut_off_powershell_credential_all_print(self, tmp_path, capsys):
+        """A credential a PowerShell assignment in one kwarg leaves unclosed is masked to the end
+        of that kwarg's string; every kwarg prints as production sends it."""
+        value = synth(24, ALNUM, 50270)
+        _write_script(
+            tmp_path,
+            "s.py",
+            "from kiro_crew.cron_script import Report\n"
+            "def run(ctx):\n"
+            "    ctx.notify('stall suspected', session='origin', note=ctx.message, tag='kc')\n"
+            "    raise Report('done')\n",
+        )
+        with _patch_resolve(tmp_path):
+            _cron_preview(_make_args(f"{tmp_path / 's.py'}:run", f"$env:API_KEY = '{value}"))
+        out = capsys.readouterr().out
+        note = f"$env:API_KEY = '{TEXT_AFTER_TAG}"
+        assert repr({"session": "origin", "note": note, "tag": "kc"}) in out
+        assert value not in out
 
     def test_notify_signature_derived_from_production(self, tmp_path: Path, capsys):
         """Expectations come from ScriptContext.notify itself, so future drift fails here."""

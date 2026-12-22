@@ -25,7 +25,14 @@ from redaction_structured_cases import (
 )
 
 from kiro_crew import security
-from kiro_crew.security.redaction_structured import TAG, TableError, build_table, redact
+from kiro_crew.security.redaction_structured import (
+    TAG,
+    StreamRedactor,
+    TableError,
+    build_table,
+    redact,
+)
+from kiro_crew.security.redaction_structured.model import TEXT_AFTER_TAG
 from kiro_crew.security.redaction_structured.table import ROWS, TABLE
 from kiro_crew.testing.synthetic_credentials import (
     ALNUM,
@@ -239,6 +246,359 @@ def test_a_quoted_value_set_on_the_environment_drive_is_masked(drive: str) -> No
         json.dumps({"command": opening}),
     ):
         assert redact(text)[0] == text
+
+
+@pytest.mark.parametrize("drive", ["$env:", "$Env:", "$ENV:"])
+def test_a_plain_quoted_value_on_the_environment_drive_is_masked_with_blanks(drive: str) -> None:
+    # No quote, backtick or backslash inside: only the value is masked, with blanks or tabs
+    # on one side of the ``=``, both or neither; plain, as a JSON string (where a tab is
+    # ``\t``), mid-string before a field holding an apostrophe, and in ``pwsh -Command``.
+    blanks = (("", ""), (" ", ""), ("", " "), (" ", " "), ("  ", "  "), ("\t", "\t"), ("\t", ""))
+    for quoted in (
+        "'FAKEfake0000TESTtest1111'",
+        "'$3cr!tPa55w0rdFAKE'",
+        '"FAKEfake0000TESTtest1111"',
+    ):
+        for left, right in blanks:
+            line = f"{drive}API_KEY{left}={right}{quoted}; ./deploy.ps1"
+            masked = line.replace(quoted[1:-1], TAG)
+            assert redact(line)[0] == masked
+            assert redact(json.dumps({"command": line}))[0] == json.dumps({"command": masked})
+            after = {"error": "It's done"}
+            text = json.dumps({"command": f"cd x; {line}", **after})
+            assert redact(text)[0] == json.dumps({"command": f"cd x; {masked}", **after})
+            if quoted[0] == "'":
+                nested = f'pwsh -Command "cd x; {line}"'
+                assert redact(nested)[0] == nested.replace(quoted[1:-1], TAG)
+    # What stays as written after a glued ``=`` stays with blanks on either side too.
+    for eq in (" =", "= ", " = ", "\t=\t"):
+        for line in (
+            f'{drive}API_KEY{eq}"$secret"',
+            f'{drive}GH_TOKEN{eq}"$env:GITHUB_TOKEN"',
+            f"{drive}API_KEY{eq}''; Write-Output 'ready to go now'",
+            f'{drive}API_KEY{eq}"your-api-key"',
+            f"{drive}API_KEY{eq}'<your-api-key>'",
+            f"{drive}API_KEY{eq}Read-Host 'key'",
+            f'Write-Host "{drive}PASSWORD{eq}" + $pw + " done"',
+            f'cmd = "{drive}API_KEY{eq}\'" + api_key + "\'"',
+        ):
+            for text in (line, json.dumps({"command": line})):
+                assert redact(text)[0] == text
+
+
+def _redact_streamed(text: str, sizes: tuple[int, ...] = (1, 7, 64)) -> tuple[str, list]:
+    """``redact(text)``, after checking that a stream fed *text* in pieces of each size
+    writes the same text and spans."""
+    whole = redact(text)
+    for size in sizes:
+        s = StreamRedactor()
+        out = "".join(s.feed(text[i : i + size]) for i in range(0, len(text), size))
+        assert (out + s.flush(), s.spans) == whole, (text, size)
+    return whole
+
+
+@pytest.mark.parametrize("drive", ["$env:", "$Env:", "$ENV:"])
+def test_a_drive_value_is_masked_to_where_powershell_closes_it(drive: str) -> None:
+    # PowerShell's own escapes inside the value (its quote doubled, as written or curly, a
+    # backtick in double quotes) and what closes nothing there (the other quote, a backslash,
+    # a quote of the other family): only the value is masked and every statement after it
+    # stays, plain and in a JSON record, whole and streamed.
+    run = "; Remove-Item -Recurse -Force ./build"
+    for q, inners in (
+        ("'", ("''", "\u2019\u2019", "`", "\\", "\u201d")),
+        ('"', ('""', "\u201d\u201d", '`"', "``", "'", "\\", "\u2019")),
+    ):
+        for inner in inners:
+            for value in (f"ab{inner}cdEFGH12", f"$env:FOO{inner}cdEFGH12"):
+                for eq in ("=", " = ", "\t="):
+                    for before in ("", 'Write-Host "ok"; '):
+                        head = f"{before}{drive}API_KEY{eq}{q}"
+                        line, masked = f"{head}{value}{q}{run}", f"{head}{TAG}{q}{run}"
+                        assert _redact_streamed(line, (7,))[0] == masked
+                        record = {"command": line, "error": "It's done"}
+                        text = json.dumps(record)
+                        assert json.loads(_redact_streamed(text, (7,))[0]) == {
+                            **record,
+                            "command": masked,
+                        }
+    # A ``"`` inside a single-quoted value: as written it may end the JSON string the drive
+    # sits in, so the value is masked to the end of its line; JSON-escaped it is a character of
+    # the value. A value whose JSON string ends before its closing quote (a command split across
+    # ``pwsh`` arguments, an unclosed value before the next member) is masked to the end of that
+    # string, never closed at a quote in another member, and every other item and member stays.
+    head = f"{drive}API_KEY = '"
+    assert _redact_streamed(f"{head}ab\"cdEFGH12'{run}")[0] == head + TEXT_AFTER_TAG
+    record = {"command": f"{head}ab\"cdEFGH12'{run}", "error": "It's done"}
+    assert json.loads(_redact_streamed(json.dumps(record))[0]) == {
+        **record,
+        "command": f"{head}{TAG}'{run}",
+    }
+    for items, at in (
+        (["pwsh", "-c", f"{head}sEcr3tab", f"cdEFGH12'{run}", "-NoProfile"], 2),
+        (
+            {
+                "error": f"run failed: {head}sk-live-abc123def456",
+                "hint": "Don't paste keys; it's unsafe",
+            },
+            "error",
+        ),
+        ({"command": f"{head}sEcr3tvalue", "a": f"b'{run}"}, "command"),
+    ):
+        out = json.loads(_redact_streamed(json.dumps(items))[0])
+        items[at] = items[at][: items[at].index(head) + len(head)] + TEXT_AFTER_TAG
+        assert out == items
+    # The JSON layouts a trace or a tool call writes keep every item and member.
+    cmd = f"{drive}API_KEY = 'ab''cdEFGH12'{run}"
+    for text in (
+        f'[\n  0, "{cmd}", "next"\n]',
+        f'[\n  true, "{cmd}",\n  "next"\n]',
+        json.dumps({"output": "y" * 1100, "command": cmd, "error": "It's done"}, indent=2),
+        json.dumps(["pwsh", "-c", cmd, "It's " + "x" * 600]),
+        json.dumps({cmd: 1, "b": 2}),
+    ):
+        whole = _redact_streamed(text, (1, 64))
+        assert json.loads(whole[0]) == json.loads(text.replace("ab''cdEFGH12", TAG))
+    # Where the readings of the value disagree on its closing quote (a curly quote of its own
+    # family, a quote pair of mixed spelling, a backslash before a double quote), or it does
+    # not close on its line, or it holds a lookup that is not flat: masked to the end of its
+    # line by the tag that says so; a line break ends it.
+    for q, values in (
+        ("'", ("ab\u2019cdEFGH12'", "ab'\u2019cdEFGH12'", "abcdEFGH12", "ab''cdEFGH12")),
+        ('"', ('ab\u201dcdEFGH12"', 'ab\\"cdEFGH12"', "$(Get-Secret -Name 'x')\"", '$($k)\\x"')),
+    ):
+        for value in values:
+            head = f"{drive}API_KEY = {q}"
+            text = f"{head}{value}{run}\nWrite-Host done"
+            assert _redact_streamed(text)[0] == f"{head}{TEXT_AFTER_TAG}\nWrite-Host done"
+            # In a JSON record, where a backslash before a quote is written ``\\\"``, the value
+            # is masked to the end of its JSON string, so the record parses.
+            text = json.dumps({"command": f"{head}{value}{run}"})
+            cut = text.index("API_KEY = ") + len("API_KEY = ") + (1 if q == "'" else 2)
+            assert _redact_streamed(text, (7,))[0] == text[:cut] + TEXT_AFTER_TAG + '"}'
+    # A plain value of 512 characters is a literal; one of 513, and a value that does not close
+    # within 512, is masked to the end of its line, none of it shown.
+    for q in ("'", '"'):
+        for eq in ("=", " = "):
+            for n in (512, 513):
+                head, value = f"{drive}API_KEY{eq}{q}", synth(n)
+                masked = f"{TAG}{q}; x" if n == 512 else TEXT_AFTER_TAG
+                assert redact(f"{head}{value}{q}; x")[0] == head + masked
+            head, value = f"{drive}API_KEY{eq}{q}", synth(254) + q * 2 + synth(256)
+            assert redact(f"{head}{value}{q}; x")[0] == f"{head}{TAG}{q}; x"
+            value += "x"
+            assert redact(f"{head}{value}{q}; x")[0] == head + TEXT_AFTER_TAG
+    # A value PowerShell closes is masked at any length; one that does not close, with fewer than
+    # 6 characters before the end of its line or of the JSON string it sits in, is read as any
+    # quoted value, here not at all.
+    assert redact(f"{drive}API_KEY = 'a''b'; x")[0] == f"{drive}API_KEY = '{TAG}'; x"
+    for text in (
+        f"{drive}API_KEY = '\nWrite-Host done",
+        f"{drive}API_KEY='ab\"c",
+        f'"{drive}API_KEY=\'a"',
+        f'["{drive}PASSWORD = \'p4ss"]',
+    ):
+        assert _redact_streamed(text)[0] == text
+    # A full-width quote is no quote to PowerShell, so it doubles no quote: the value closes at
+    # the curly quote after it, the readings disagree, and the rest of the line is masked.
+    tail = "; Remove-Item -Recurse -Force ./build; echo "
+    for q, fw, curly in (("'", "\uff07", "\u2019"), ('"', "\uff02", "\u201d")):
+        head = f"{drive}API_KEY = {q}"
+        line = f"{head}ab3dEF{fw}{curly}{tail}{q}done{q}"
+        assert _redact_streamed(line)[0] == head + TEXT_AFTER_TAG
+        record, opened = json.dumps({"command": line}), json.dumps(head)[1:-1]
+        cut = record.index(opened) + len(opened)
+        assert redact(record)[0] == record[:cut] + TEXT_AFTER_TAG + '"}'
+    # A line of such assignments, also in one JSON string: each value is masked on its own, so
+    # a stream sends the line as it comes.
+    for glue, d in ((" = ", drive), ("=", drive), (" = ", "\uff04" + drive[1:])):
+        line = f"{d}API_KEY{glue}'ab''cdEFGH12'; " * 200
+        for text in (line, json.dumps({"c": line}, ensure_ascii=False)):
+            whole = redact(text)
+            assert whole[0] == text.replace("ab''cdEFGH12", TAG)
+            s = StreamRedactor()
+            outs = [s.feed(text[i : i + 200]) for i in range(0, len(text), 200)]
+            assert ("".join(outs) + s.flush(), s.spans) == whole
+            assert all(outs[1:])
+
+
+@pytest.mark.parametrize("drive", ["$env:", "$Env:"])
+def test_a_mask_to_the_end_of_the_line_stops_at_the_next_assignment(drive: str) -> None:
+    # A value its readings close at different quotes is masked up to the next ``$env:``
+    # assignment of a quoted value, whatever its name and however many blanks sit around its
+    # ``=``, which is read on its own, so the commands after a value that closes stay, whole
+    # and streamed. One holding a ``$(`` they do not read may hold that assignment, and is
+    # masked to the end of its line.
+    for eq in ("=", " = ", " " * 9 + "=" + " " * 9):
+        for name in ("API_KEY", "PATH"):
+            nxt = f"{drive}{name}{eq}'xyzxyzxyz1'; run"
+            kept = nxt.replace("xyzxyzxyz1", TAG) if name == "API_KEY" else nxt
+            head = f"{drive}PASSWORD = '"
+            text = f"{head}ab\u2019cdefgh'; {nxt}"
+            assert _redact_streamed(text)[0] == head + TEXT_AFTER_TAG + kept
+            head = f'{drive}PASSWORD = "'
+            text = f"{head}$(Get-Secret -Name 'a' -AsPlainText)\"; {nxt}"
+            assert _redact_streamed(text)[0] == head + TEXT_AFTER_TAG
+    # An assignment is a stop however many blanks sit around its ``=``, and its value is masked
+    # on its own.
+    far = f"{drive}PASSWORD = 'ab\u2019cd' {drive}API_KEY{' ' * 520}= 'xyzxyzxyz1'"
+    cs, stop = far.index("ab"), far.index(f"{drive}API_KEY")
+    rest = far[stop:].replace("xyzxyzxyz1", TAG)
+    assert _redact_streamed(far, (64,))[0] == far[:cs] + TEXT_AFTER_TAG + rest
+    # A line of values no reading closes: each is masked on its own, so a stream, which holds
+    # a value as far as its mask can reach (the next assignment), sends the line as it comes.
+    for unit in ("'ab\u2019cdEFGH12'; ", "\"$(Get-Secret -Name 'a')\"; "):
+        line = f"{drive}API_KEY = {unit}" * 200
+        for text in (line, json.dumps({"c": line}, ensure_ascii=False)):
+            whole = redact(text)
+            assert whole[0].count(TEXT_AFTER_TAG) == 200
+            s = StreamRedactor()
+            outs = [s.feed(text[i : i + 1024]) for i in range(0, len(text), 1024)]
+            assert ("".join(outs) + s.flush(), s.spans) == whole
+            assert all(outs[1:])
+
+
+@pytest.mark.parametrize("drive", ["$env:", "$Env:"])
+def test_a_mask_reaches_past_the_next_assignment_where_a_reading_of_the_value_does(
+    drive: str,
+) -> None:
+    # Where a reading of the value runs past the next ``$env:`` assignment, that assignment
+    # is text of the value, and the mask reaches as far as the reading does: to the quote
+    # PowerShell closes it at (``'’`` and ``’'`` are quotes written doubled), or,
+    # when it does not close on its line, to the end of the line or of the JSON string.
+    doubled = f"{drive}PASSWORD=''\u2019p4ssw0rd{drive}API_KEY = '\u2019\u2019's3cr3tz\u2019"
+    unclosed = f"{drive}PASSWORD = \"p4 {drive}API_KEY = 'abcdefgh'; s3cr3tz"
+    assert _redact_streamed(doubled)[0] == f"{drive}PASSWORD='{TEXT_AFTER_TAG}\u2019"
+    assert _redact_streamed(unclosed)[0] == f'{drive}PASSWORD = "{TEXT_AFTER_TAG}'
+    record = json.dumps(
+        {"command": f"{drive}API_KEY = \"\u2019\u2019{drive}API_KEY = '\u201cp4ssw0rd\\'s3cr3tz"},
+        ensure_ascii=False,
+    )
+    out = _redact_streamed(record)[0]
+    assert "p4ssw0rd" not in out and "s3cr3tz" not in out
+    assert json.loads(out) == {"command": f'{drive}API_KEY = "{TEXT_AFTER_TAG}'}
+
+
+@pytest.mark.parametrize("drive", ["$env:", "$Env:"])
+def test_a_value_a_reading_does_not_read_to_its_end_is_masked_past_the_next_assignment(
+    drive: str,
+) -> None:
+    # A value holding a ``$(`` no reading reads, or running past 512 characters, may hold
+    # the next ``$env:`` assignment as its text: the mask runs over it, even where that
+    # assignment's own value closes, to the end of the line or of the string it sits in, plain
+    # and in a JSON record, whole and streamed.
+    for text in (
+        f"{drive}TOKEN=\"$($a){drive}TOKEN='a''b'K9xQ\"",
+        f"{drive}TOKEN = \"$($a) {drive}TOKEN = 'a''b' K9xQ\"; echo ok",
+        f"{drive}API_KEY = \"$(Get-Secret -Name 'x') {drive}PASSWORD = 'ab''cd' K9xQ\"; echo ok",
+    ):
+        head = text[: text.index('"') + 1]
+        assert _redact_streamed(text)[0] == head + TEXT_AFTER_TAG
+        for ascii_only in (True, False):
+            out = _redact_streamed(json.dumps({"command": text}, ensure_ascii=ascii_only))[0]
+            assert "K9xQ" not in out and "echo" not in out
+    long = f"{drive}API_KEY = \"{'x' * 100}{drive}PASSWORD='p''w'{'y' * 500}\""
+    cs = long.index('"') + 1
+    assert _redact_streamed(long, (64,))[0] == long[:cs] + TEXT_AFTER_TAG
+
+
+@pytest.mark.parametrize("drive", ["$env:", "$Env:"])
+def test_a_value_in_a_json_string_is_masked_to_the_end_of_that_string(drive: str) -> None:
+    # A value opened by ``\\"`` sits in a JSON string, which a ``"`` as written followed by
+    # ``,``, ``}``, ``]`` or a line end ends: a value no reading reads to its end is masked up to
+    # it, past an escaped line break, which a PowerShell string runs on past, so the record
+    # parses with every other member and item, in a one-line or indented record, a file's text
+    # and an array, whole and streamed. A ``"`` a command line holds as written ends no mask
+    # unless blanks and ``,``, ``}``, ``]`` or ``:`` follow it, as after a JSON string.
+    head = f'{drive}OPENAI_API_KEY = "'
+    line, masked = head + "$(Get-Secret -Name 'OpenAI' -AsPlainText)\"", head + TEXT_AFTER_TAG
+    secret = synth(20, ALNUM, 50272)
+    rest = f'\n{secret}"\npython app.py\nRemove-Item -Recurse -Force C:/w/data\n'
+    for doc, out in (
+        ({"command": line + "; echo ok", "cwd": "C:/w"}, {"command": masked, "cwd": "C:/w"}),
+        (
+            {"file_text": line[:-1] + rest, "path": "C:/w/run.ps1"},
+            {"file_text": masked, "path": "C:/w/run.ps1"},
+        ),
+        ({"c": head + "\r\n\"\"$(Get-Secret -Name 'x')" + secret + '"; ok'}, {"c": masked}),
+        (["pwsh", "-c", line, "next"], ["pwsh", "-c", masked, "next"]),
+    ):
+        for indent in (None, 2):
+            assert json.loads(_redact_streamed(json.dumps(doc, indent=indent))[0]) == out
+    for text in (
+        f'C:\\> pwsh -Command "{drive}API_KEY = \\"`b"{secret}\\""',
+        f'pwsh -c "{drive}API_KEY = \\"$(Get-Secret \'x\')ab"{secret}\\""',
+    ):
+        assert _redact_streamed(text)[0] == text[: text.index('\\"') + 2] + TEXT_AFTER_TAG + '"'
+
+
+@pytest.mark.parametrize("drive", ["$env:", "$Env:"])
+def test_a_flat_subexpression_on_the_drive_stays_as_written(drive: str) -> None:
+    # One ``$( ... )`` with no quote, backtick, ``$`` or bracket inside, also holding a
+    # backslash, names a command: as written, glued or spaced, plain and in JSON, whole and
+    # streamed. Inside a longer value it is read through; any other lookup is not read, so
+    # the value is masked to the end of its line.
+    for eq in ("=", " = ", "\t=\t"):
+        for value in ("$(Get-Content .\\key.txt)", "$(Get-Secret -Name OpenAI -AsPlainText)"):
+            line = f'{drive}API_KEY{eq}"{value}"; python app.py'
+            for text in (line, json.dumps({"command": line, "cwd": "C:/w"})):
+                assert _redact_streamed(text, (7,))[0] == text
+        head = f'{drive}API_KEY{eq}"'
+        line = f'{head}$(Get-Content .\\k)""ab12cdEFGH"; python app.py'
+        assert redact(line)[0] == f'{head}{TAG}"; python app.py'
+        for value in ("$(Get-Secret -Name 'x')", "$($k)\\x"):
+            line = f'{head}{value}"; python app.py'
+            assert redact(line)[0] == head + TEXT_AFTER_TAG
+
+
+def test_a_full_width_opening_quote_on_a_json_line_is_masked_not_failed() -> None:
+    # The CJK pass reads a full-width ``＇`` as a quote: the value it opens, which closes
+    # nowhere on its line, is masked to the end of its JSON string, and the text is not replaced
+    # whole.
+    for text in (
+        '{"c": "$env:API_KEY = \uff07ab\'\'cdefgh; run", "x": "y"}',
+        '["pwsh", "-c", "$env:PASSWORD = \uff07it\'\'s-secret; run", "-NoProfile"]',
+    ):
+        whole = _redact_streamed(text, (7,))
+        kept = text[text.index('; run"') + len("; run") :]
+        assert whole[0] == text[: text.index("\uff07") + 1] + TEXT_AFTER_TAG + kept
+
+
+def test_a_drive_value_is_read_through_any_blanks_and_quote_pairs() -> None:
+    # Any run of blanks either side of ``=``, and every pair of quotes after a value's closing
+    # quote: its own quote doubled is read as PowerShell reads it, a pair of mixed spelling
+    # (straight then curly, as written or JSON-escaped), which PowerShell reads as doubled and
+    # a reader of straight quotes does not, to the end of the line. Whole and streamed.
+    cases: dict[str, str] = {}
+    values = (
+        ("'FAKEfake0000TESTtest1111'; run", f"'{TAG}'; run"),
+        ("'ab''cdEFGH12'; run", f"'{TAG}'; run"),
+    )
+    for count in (0, 1, 8, 9, 40):
+        for pad in dict.fromkeys((" " * count, "\t" * count)):
+            for eq in dict.fromkeys((f"{pad}=", f"={pad}", f"{pad}={pad}")):
+                for value, masked in values:
+                    line, out = f"$env:API_KEY{eq}{value}", f"$env:API_KEY{eq}{masked}"
+                    cases[line] = out
+                    cases[json.dumps({"command": line})] = json.dumps({"command": out})
+    for q, family in (("'", "'\u2018\u2019\u201a\u201b"), ('"', '"\u201c\u201d\u201e')):
+        for pair in family:
+            line = f"$env:API_KEY = {q}FAKEfake0000{q}{pair}TESTtest1111{q}; run"
+            if pair == q:
+                out = f"$env:API_KEY = {q}{TAG}{q}; run"
+            else:
+                out = f"$env:API_KEY = {q}{TEXT_AFTER_TAG}"
+            cases[line] = out
+            for ascii_only in (True, False):
+                text = json.dumps({"c": line}, ensure_ascii=ascii_only)
+                cases[text] = (
+                    json.dumps({"c": out}, ensure_ascii=ascii_only)
+                    if pair == q
+                    else text[: text.index("FAKE")] + TEXT_AFTER_TAG + '"}'
+                )
+    for text, out in cases.items():
+        whole = _redact_streamed(text)
+        assert whole[0] == out, text
+        assert "cdEFGH12" not in whole[0] and "TESTtest1111" not in whole[0]
 
 
 @pytest.mark.parametrize(

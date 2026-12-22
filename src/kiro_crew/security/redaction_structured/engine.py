@@ -266,19 +266,21 @@ def _merge(cluster: list[Hit], end: int) -> Hit:
     best = min(cluster, key=lambda h: (-(h.end - h.start), h.rank_key()))
     start = min(h.start for h in cluster)
     tail = next((h.tail for h in cluster if h.tail and h.end == end), "")
+    # A member's own placeholder (the mask runs on past its value) holds for the union.
+    tag = next((h.tag for h in cluster if h.tag), "")
     anchors = [h.anchor for h in cluster if h.anchor >= 0]
-    return replace(best, start=start, end=end, tail=tail, anchor=min(anchors, default=-1))
+    return replace(best, start=start, end=end, tail=tail, anchor=min(anchors, default=-1), tag=tag)
 
 
 def render(text: str, resolved: list[Hit], lo: int, hi: int) -> str:
-    """``text[lo:hi]`` with every Secret hit inside it replaced by the tag."""
+    """``text[lo:hi]`` with every Secret hit inside it replaced by its tag."""
     out: list[str] = []
     pos = lo
     for h in resolved:
         if h.tier != SECRET or h.start < lo or h.end > hi:
             continue
         out.append(text[pos : h.start])
-        out.append(TAG)
+        out.append(h.tag or TAG)
         pos = h.end
     out.append(text[pos:hi])
     return "".join(out)

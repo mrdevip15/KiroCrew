@@ -3320,6 +3320,7 @@
       "cred_source_none": "Source: not recorded. No file or command output from this turn held this value.",
       "cred_tag": "credential",
       "cred_tag_session": "session token",
+      "cred_tag_rest_of_line": "credential + rest of line",
       "cred_tag_aria": "Credential removed before saving, details",
       "cred_title": "A credential was removed here",
       "cred_title_session": "A session token was removed here",

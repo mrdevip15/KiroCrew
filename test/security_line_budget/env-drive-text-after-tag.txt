@@ -1,0 +1,2 @@
++13
+A third credential placeholder, registered in CREDENTIAL_REDACTION_TAGS, for a PowerShell $env: value whose closing quote is not read on its line and is masked with the rest of that line, so the tag tells a reader that the text after the credential is hidden too, also where a caller span merges with it.

@@ -1,5 +1,12 @@
 /** Output redaction — mirrors backend security.py patterns for frontend display. */
 
+/** Whether *text* holds the backend's tag for a credential masked together with the
+ *  rest of its line, where the redactor could not read where the value ends. The tag is
+ *  a server sentinel matched, never shown, so it is written inside the `includes`. */
+export function hidesTextAfterCredential(text: string | null | undefined): boolean {
+  return !!text?.includes('[REDACTED: credential and text after it]')
+}
+
 // ── Credential patterns (matches redact_credentials in security.py) ──
 // Exported for the test that holds `CredentialScan` equal to these patterns.
 export const CRED_PATTERNS: readonly RegExp[] = [
@@ -240,7 +247,8 @@ class CredentialScan {
     let open = this.text[value] === '\\' ? value + 1 : value
     if (this.text[open] === '"' || this.text[open] === "'") open++
     if (this.text.startsWith('[REDACTED: credential]', open)
-      || this.text.startsWith('[REDACTED: encoded credential]', open)) return -1
+      || this.text.startsWith('[REDACTED: encoded credential]', open)
+      || this.text.startsWith('[REDACTED: credential and text after it]', open)) return -1
     if (value >= this.valueFrom && value < this.valueRun) return -1
     const end = this.runEnd(value, isNonSpace)
     this.valueFrom = value

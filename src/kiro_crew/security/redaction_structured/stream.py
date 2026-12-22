@@ -19,13 +19,19 @@ discards input to that unit's own end: the end of the text, or the end of the ru
 The private-key scan of each window starts where the last committed block's END
 line ended, as whole text resumes it, so a BEGIN inside a block whose own BEGIN
 has left the look-behind is not read as a new header.
-Chunked output and spans therefore equal the whole-text result at every split, with one
-exception that only masks more. A header, cookie or command-line value still running
-past 4 KiB (``headers._HOLD_MAX``) is replaced from its start and the stream discards
+Chunked output and spans therefore equal the whole-text result at every split, with two
+exceptions. The first only masks more. A header, cookie or command-line value still running
+past 4 KiB (``headers._HOLD_MAX``), or a PowerShell ``$env:`` value whose closing quote is
+not read and whose end (of its line or string, or the next assignment) is not in the window
+4 KiB past its start, is replaced from its start and the stream discards
 the rest of its line, even text the whole text keeps: a stream past the bound does
 not keep the line's start, which the readers of that text read it from. When the
 discarded line names a private-key block (a BEGIN line), whose body can run past the
-line's end, the stream discards the rest of the text (:func:`line_tail`).
+line's end, the stream discards the rest of the text (:func:`line_tail`). The second
+masks less: a PowerShell ``$env:`` assignment whose run of blanks around its ``=`` is so
+long that the drive's name has left the look-behind before its value arrives. The whole
+text reads any such run (``known_key``), and a stream reads the value as main does,
+because holding the run would make the hold as long as the run.
 
 A dropped line can also end in text a value on a later line is read with: an
 ``Authorization`` scheme, an AWS key ID, a ``.netrc`` entry. The whole text reads that
@@ -365,7 +371,7 @@ class StreamRedactor:
     def _start_discard(
         self, window: str, base: int, offset: int, resolved: list[Hit], tail_hit: Hit, tail: str
     ) -> str:
-        out = render(window, resolved, base, tail_hit.start) + TAG
+        out = render(window, resolved, base, tail_hit.start) + (tail_hit.tag or TAG)
         self._record(resolved, base, tail_hit.start, offset)
         self._open_span = (tail_hit.start + offset, tail_hit.rule_id, tail_hit.tier)
         self._mode = tail

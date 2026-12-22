@@ -835,6 +835,10 @@ def _adversarial() -> list[tuple[str, Callable[[int], str]]]:
         ("plain", fill("lorem ipsum dolor ")),
         ("deep_quotes", fill('"\\"')),
         ("cookie_pairs", fill("cookie=AAAAAAAA; ")),
+        # PowerShell drive values no reading closes, each masked up to the next one.
+        ("env_drive_curly", fill("$env:API_KEY = '\u2019")),
+        ("env_drive_raw_quote", fill("$env:PASSWORD='a\"")),
+        ("env_drive_lookup", fill("$env:API_KEY = \"$(Get-Secret -Name 'a')\"; ")),
         ("cookie_header_pairs", fill("a=AAAAAAAA; cookie=B; ", lead="Cookie: ")),
         ("cookie_colon", fill("cookie: ")),
         # Every line dropped at the bound, each ending in text the next one is read with.

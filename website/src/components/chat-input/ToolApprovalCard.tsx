@@ -14,6 +14,7 @@ import { fmtDateFields } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { safeSetItem } from '../../utils/safeStorage'
 import { showInvisible } from '../../utils/invisibleText'
+import { hidesTextAfterCredential } from '../../utils/sanitize'
 import { approvalBtnClass, approvalPrimaryBtnClass, callPayload, type useToolApproval } from './approval'
 import { RaisedBy } from './TypingLockBanner'
 import { Glass } from '../Glass'
@@ -310,6 +311,9 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
   const pendingCall = { command: shownCommand ?? '', input: payload, tool: { kind: kindLabel, name: approvalToolName } }
   // Keyed per card row, as Trust and Reject are: a menu left open never acts for the next request.
   const denyAllow = <DenyOverrideDropdown key={`override:${activeSlot}:${approvalKey}`} modal disabled={approvalSubmitting || cramped} className={approvalBtnClass} family={approvalDenyFamily} only={approvalDenyOnly} covers={approvalDenySession} pendingCall={pendingCall} onAction={(action) => { handleApprovalAction(action) }} />
+  // A credential the redactor masked with the rest of its line hides whatever the
+  // call does after it, so the card says so before anyone allows it.
+  const hidesRestOfLine = [shownCommand, payload].some(text => hidesTextAfterCredential(text))
 
   return (
     // `DOCK_CARD_ATTR`: the dock's measurement subtracts the card from the rest
@@ -404,6 +408,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
           {i18nT(commandOpen ? 'components.chatInput.approval_title_less' : 'components.chatInput.approval_command_more')}
         </Btn>
       )}
+      {hidesRestOfLine && <p role="note" data-testid="approval-hidden-rest-of-line" className="m-0 px-3.5 pb-1.5 text-[12px] text-warn-text select-none shrink-0">{i18nT('components.chatInput.approval_hidden_rest_of_line')}</p>}
       {cramped && <p id={crampedId} role="status" data-testid="approval-cramped" className="m-0 px-3.5 pb-1.5 text-[12px] text-warn-text select-none shrink-0">{i18nT('components.chatInput.approval_cramped')}</p>}
       {/* `data-approval-actions` is the probe `queryPendingApprovalAction`
           resolves, and the reject chord's event arrives on the row. A `data-`

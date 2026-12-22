@@ -1038,6 +1038,50 @@ class TestSegmentFlushRecords:
             content, _ = self._flush([text])
             assert content == once
 
+    def test_a_delta_cut_before_a_doubled_quote_saves_the_literal_masked(self):
+        """A ``$env:`` value cut where its doubled quote opens the next delta: the
+        delta writes ``[REDACTED: credential]``, the whole text masks the value
+        PowerShell reads, past the cut, and the reply is saved with the statement after
+        it. A value read to the end of its line is saved with the tag that says so. A
+        reply cut anywhere never saves the value."""
+        from kiro_crew.security.redaction_structured.model import TAG, TEXT_AFTER_TAG
+
+        for deltas, saved in (
+            (
+                ["Run $env:API_KEY = 'abcdefgh'", "'xyz'; ./deploy.ps1"],
+                f"Run $env:API_KEY = '{TAG}'; ./deploy.ps1",
+            ),
+            (
+                ["Run $env:API_KEY='abcdefgh'", "'xyz'; ./deploy.ps1"],
+                f"Run $env:API_KEY='{TAG}'; ./deploy.ps1",
+            ),
+            (
+                ['{"command": "$env:API_KEY = \'abcdefgh\'', "'x'; run\"}"],
+                f'{{"command": "$env:API_KEY = \'{TAG}\'; run"}}',
+            ),
+            (
+                ["Run $env:API_KEY = 'abcd\u2019efgh", "'; ./deploy.ps1"],
+                f"Run $env:API_KEY = '{TEXT_AFTER_TAG}",
+            ),
+        ):
+            assert self._flush(deltas)[0] == saved
+        # A piece cut inside a JSON-escaped closing quote is read as the whole text reads it.
+        for value in ("abcdefgh1234", "your-api-key"):
+            content, _ = self._flush(
+                [f'Args {{"command": "$env:API_KEY=\\"{value}\\', '"; ./deploy.ps1", "n": 1}']
+            )
+            assert content != chat_runner._SEGMENT_UNCHECKED_TEXT and "abcdefgh1234" not in content
+        # Each piece is read on its own: a reply cut anywhere is withheld or saved with nothing
+        # a delta hid, never with the value.
+        for text in (
+            "$env:API_KEY = 'ab''cdefgh'; Remove-Item -Recurse -Force ./build",
+            '{"command": "$env:API_KEY = \\"ab`\\"cdefgh\\"; ./deploy.ps1", "cwd": "C:/w"}',
+            '{"command": "$env:API_KEY=\'ab\'\'cdefgh\'; ./deploy.ps1", "cwd": "C:/w"}',
+            '["pwsh", "-c", "$env:API_KEY = \'ab\'\'cdefgh\'; ./deploy.ps1", "-NoProfile"]',
+        ):
+            for cut in range(1, len(text)):
+                self._assert_saves_nothing_a_delta_hid([text[:cut], text[cut:]], "cdefgh")
+
     def test_many_glued_unrelated_placeholders_save_without_recursion(self):
         """1,100 glued placeholders for another host before a presigned link
         cut at ``&X-Amz-Signature``: the flush finishes and saves no signature."""

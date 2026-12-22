@@ -157,6 +157,7 @@ describe('sanitizeCredentials: AWS key assignments', () => {
       'aws_secret_access_key = [REDACTED: credential]',
       "SessionToken: '[REDACTED: credential]' next",
       'AccessKeyId=[REDACTED: encoded credential]',
+      "$env:AWS_SESSION_TOKEN = '[REDACTED: credential and text after it]",
       JSON.stringify({ answer: 'SecretAccessKey="[REDACTED: credential]"' }),
     ]) expect(sanitizeCredentials(text)).toBe(text)
     expect(sanitizeCredentials('aws_secret_access_key = abc next')).toBe('[REDACTED] next')

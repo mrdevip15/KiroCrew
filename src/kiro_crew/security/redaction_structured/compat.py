@@ -12,8 +12,9 @@ every credential entry point splices (``redact_credentials``,
 3. each other Secret hit becomes a span replaced by
    :data:`~kiro_crew.security.redaction.REDACTED_CREDENTIAL_TAG` (a base64 or hex
    run whose decoded text holds a secret by
-   ``[REDACTED: encoded credential]``); only the value is replaced, the label,
-   header name or URL around it stays.
+   ``[REDACTED: encoded credential]``, a ``$env:`` value masked on past it by
+   ``[REDACTED: credential and text after it]``); only the value is replaced, the
+   label, header name or URL around it stays.
 
 Nothing else decides: a value no row reads is left as written. Identifier hits are
 never replaced.
@@ -332,9 +333,11 @@ def _fail_closed(text: str, exc: BaseException, at: int = 0, stop: int | None = 
 _ENCODED_RULE = "encoded_credential"
 
 
-def _tag(rule_id: str) -> str:
-    """The placeholder a Secret hit of ``rule_id`` is replaced by."""
-    if rule_id == _ENCODED_RULE:
+def _tag(hit: Hit) -> str:
+    """The placeholder a Secret hit is replaced by: its own, else its rule's."""
+    if hit.tag:
+        return hit.tag
+    if hit.rule_id == _ENCODED_RULE:
         return redaction._REDACTED_ENCODED_CREDENTIAL_TAG
     return redaction.REDACTED_CREDENTIAL_TAG
 
@@ -404,7 +407,7 @@ def credential_plan(
         _load()
         read = _exempting_tokens(_read(text), defer_token_param, token_param_prefixes)
         hits = _secrets_of(read)
-        spans = [(h.start, h.end, _tag(h.rule_id)) for h in hits]
+        spans = [(h.start, h.end, _tag(h)) for h in hits]
         warnings = [_warning(h.rule_id, h.end - h.start) for h in hits]
         rules = {h.start: (old_rule(h.rule_id), "") for h in hits}
         return spans, warnings, rules
@@ -648,7 +651,7 @@ def stream_read(
         return StreamRead(
             tail_hit.start - base,
             tail,
-            tag=_tag(tail_hit.rule_id),
+            tag=_tag(tail_hit),
             armour_blocks=blocks,
             secrets=secrets,
             held=tail == TAIL_LINE,

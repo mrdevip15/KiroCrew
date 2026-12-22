@@ -1658,6 +1658,7 @@
       "approval_command_more": "Show full command",
       "approval_input_label": "Input",
       "approval_cramped": "Too little room to show this request whole. Make the window taller or close the on-screen keyboard to allow it.",
+      "approval_hidden_rest_of_line": "A credential and the rest of its line are hidden, so this may run more than is shown.",
       "receipt_allowed_once": "Allowed once — {{productName}} asks again next time",
       "receipt_rejected_once": "Rejected once — {{productName}} keeps asking about the rest",
       "receipt_rejected_all": "Rejected all — {{productName}} refuses the rest without asking",

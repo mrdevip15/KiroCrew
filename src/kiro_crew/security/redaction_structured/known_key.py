@@ -18,7 +18,8 @@ The input the key sits in decides how the value is read:
   ``*``), separator ``=`` or ``:``; ``KEY=value`` glued after a blank, ``;``, ``&``,
   ``|``, ``(``, ``,``, a quote, ``[`` or ``{``, or after ``:`` (a log line's
   ``LEVEL:logger:`` lead), an unquoted value only, which also ends at a ``:`` (after
-  PowerShell's ``$env:`` drive a quoted one too, read as after ``export``);
+  PowerShell's ``$env:`` drive a quoted one too, with any run of blanks or none on either
+  side of the ``=``, read by :func:`.env_drive._drive_value`);
   ``KEY = value`` after a blank on a longer line; or, for a gate that reads a fixed
   shape (``aws_secret_40``, ``b64_run``), ``KEY: value`` or ``KEY=value`` anywhere on a
   line (a table cell ``| *SecretAccessKey:* ...``, a URL query, an HTML element's text
@@ -56,7 +57,7 @@ from .charsets import (
     run_start,
 )
 from .checks import is_placeholder, reads_as_example_words
-from .model import PLAN_TAGS, TAIL_B64RUN, Hit
+from .model import PLAN_TAGS, TAIL_B64RUN, TEXT_AFTER_TAG, Hit
 from .table import TABLE, KnownKeyRow
 
 #: Set while a cron's run text is read (``security.redact(escaped_quotes=True)``): a script or
@@ -97,8 +98,8 @@ _COLON_STOPS = _INLINE_STOPS | frozenset(":")
 # a binding or a pattern (``:api-key="apiKey"``, ``s:token="[^"]*":...:``), ``=>`` is a
 # Ruby hash key (``{:password=>pw}``) and ``=|`` ends a search's alternative
 # (``grep -E 'ERROR:db:password=|ERROR:db:token='``). After PowerShell's ``$env:`` drive a
-# quoted value is read as after ``export``, but not a double-quoted whole scoped variable
-# (``"$env:OTHER"``), or one the drive's string closes before (:func:`_quoted_on_the_env_drive`).
+# quoted value is read by :func:`.env_drive._drive_value`, but not one the drive's string closes
+# before (:func:`_quoted_on_the_env_drive`).
 _AFTER_COLON_UNREAD = frozenset(">|\"'\\")
 # An unquoted value holding one of these is an expression (a call, an index, a block).
 _CODE_CHARS = frozenset("()[]{}")
@@ -217,6 +218,12 @@ def _wide_stop(ch: str) -> bool:
     return (0x3000 <= o <= 0x303F or 0xFF00 <= o <= 0xFFEF) and unicodedata.category(ch)[0] in "PZ"
 
 
+#: ``_in_string``'s reading of a line: where it got to, the line break before the line (``-1``
+#: the text's start), the last character no blank, the backslashes just before ``pos``, the last
+#: ``"`` as written, whether that quote opens a string, and the earliest character that says so.
+_Quotes = tuple[int, int | None, int | None, int, int | None, bool, int | None]
+
+
 class _Reader:
     """*text* is the copy the readers parse for structure; *orig* is the text as
     written, which every value is read from. In the pass as written the two are one
@@ -233,6 +240,10 @@ class _Reader:
         self.final = final
         self.runs_on: dict[_LineEntry, _LineRun] = {}
         self.escaped_quotes = ESCAPED_QUOTES.get()
+        # Where each drive value masked past a plain literal starts (:func:`.env_drive._drive_value`).
+        self.past_literal: set[int] = set()
+        # How far the last drive value's line was read for ``_in_string``, with what it found.
+        self.quotes: _Quotes = (-1, None, None, 0, None, False, None)
 
     def at(self, j: int) -> str:
         if j < self.n:
@@ -249,13 +260,38 @@ class _Reader:
             raise _More
         return ""
 
-    def blanks(self, j: int, at_least: int = 0) -> int | None:
-        k = j
-        while self.at(k) in _BLANKS and self.at(k) != "":
-            k += 1
-            if k - j > MAX_BLANKS:
+    def blanks(
+        self,
+        j: int,
+        at_least: int = 0,
+        escaped_tab: bool = False,
+        whole: bool = False,
+        hold: bool = False,
+    ) -> int | None:
+        """Where the blanks at *j* end, or None past :data:`MAX_BLANKS` of them; with
+        *escaped_tab*, a written ``\\t`` is one too. With *whole*, the whole run is read,
+        except that a run the end of a streamed piece cuts past :data:`MAX_BLANKS` is not read,
+        as it would not be without *whole*, so a stream holds it as far as without. With
+        *hold*, the whole run is read and a stream holds it."""
+        k, count = j, 0
+        while True:
+            try:
+                ch = self.at(k)
+                tab = escaped_tab and ch == "\\" and self.at(k + 1) == "t"
+            except _More:
+                if count > MAX_BLANKS and not hold:
+                    return None
+                raise
+            if ch in _BLANKS and ch != "":
+                k += 1
+            elif tab:
+                k += 2
+            else:
+                break
+            count += 1
+            if count > MAX_BLANKS and not (whole or hold):
                 return None
-        return k if k - j >= at_least else None
+        return k if count >= at_least else None
 
 
 def _reads_as_code(value: str, key: str, context: str) -> bool:
@@ -1048,25 +1084,23 @@ def _one_scoped_variable(rd: _Reader, vs: int, closer: str) -> bool:
     return _closes(rd, e, closer)
 
 
-def _quoted_on_the_env_drive(rd: _Reader, ks: int, ke: int) -> bool:
+def _quoted_on_the_env_drive(rd: _Reader, ks: int, vs: int) -> bool:
     """Whether the ``:`` before a key ends PowerShell's ``$env`` drive (``$Env``, ``$ENV``)
-    and the value after its ``=`` opens with ``'``, ``"`` or ``\\"`` (``$env:API_KEY='...'``),
-    to be read as after ``export``; not when the drive's string closes right after the ``=``
-    or the value's opening quote (``"$env:PASSWORD=" + pw``, ``"$env:API_KEY='" + key``), nor
-    for a double-quoted whole scoped variable such as ``"$env:OTHER"``, which is not read."""
+    and the value at *vs*, after the ``=``, opens with ``'``, ``"`` or ``\\"``
+    (``$env:API_KEY='...'``, ``$env:API_KEY = '...'``), to be read by :func:`.env_drive._drive_value`;
+    not when the drive's string closes where the value opens or right after its opening
+    quote (``"$env:PASSWORD=" + pw``, ``"$env:API_KEY='" + key``)."""
     ds = ks - 5
     if ds < 0 or ascii_lower(rd.text[ds : ks - 1]) != "$env":
         return False
-    after = rd.at(ke + 1)
-    if after == "\\" and rd.at(ke + 2) == '"':
+    after = rd.at(vs)
+    if after == "\\" and rd.at(vs + 1) == '"':
         opener = '\\"'
     elif after in ("'", '"'):
         opener = after
     else:
         return False
-    if opener != "'" and _one_scoped_variable(rd, ke + 1 + len(opener), opener):
-        return False
-    ends = (ke, ke + len(opener))
+    ends = (vs - 1, vs - 1 + len(opener))
     return not ds or not any(_closes_its_string(rd.text, ds, e, rd.text[ds - 1]) for e in ends)
 
 
@@ -1150,6 +1184,16 @@ def _read_input(
         else:
             context = _LITERAL if flush else _INI
         return _value_after_sep(rd, k, gate, key, context)
+    # PowerShell's ``$env:`` drive with a quoted value, any blanks or none either side of ``=``.
+    if prev == ":":
+        j = rd.blanks(ke, escaped_tab=True, whole=True)
+        k = None
+        if j is not None and rd.at(j) == "=":
+            k = rd.blanks(j + 1, escaped_tab=True, whole=True)
+        if k is not None and _quoted_on_the_env_drive(rd, ks, k):
+            from .env_drive import _drive_value
+
+            return _drive_value(rd, k, gate, key)
     # ``KEY=value`` glued after a blank, a shell separator, a comma, a colon or an opening
     # quote or bracket. Why quotes and brackets are read:
     # docs/decisions/*-redaction-masks-assignments-after-a-quote-or-bracket.md
@@ -1158,9 +1202,7 @@ def _read_input(
         and nxt == "="
         and rd.at(ke + 1) != "="
         and not (
-            prev == ":"
-            and (rd.at(ke + 1) in _AFTER_COLON_UNREAD or _ends_a_group_opener(text, ks))
-            and not _quoted_on_the_env_drive(rd, ks, ke)
+            prev == ":" and (rd.at(ke + 1) in _AFTER_COLON_UNREAD or _ends_a_group_opener(text, ks))
         )
         and not _closes_its_string(text, ks, ke, prev)
     ):
@@ -1282,7 +1324,10 @@ def _scan(
                     found = None
                 if found is not None:
                     vs, ve, tail = found
-                    hit = Hit(vs, ve, row.id, row.tier, "known_key", "known_key", tail=tail)
+                    tag = TEXT_AFTER_TAG if vs in rd.past_literal else ""
+                    hit = Hit(
+                        vs, ve, row.id, row.tier, "known_key", "known_key", tail=tail, tag=tag
+                    )
                     hits.append((ks, hit))
             i = low.find(sp, i + 1)
     return hits, opens, cjk_before

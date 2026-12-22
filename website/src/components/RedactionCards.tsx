@@ -24,6 +24,7 @@ import { Check, ChevronRight, Copy, Link2Off, Lock, Shield, X } from 'lucide-rea
 import { Trans } from 'react-i18next'
 import type { Element as HastElement, Root as HastRoot, RootContent, Text as HastText } from 'hast'
 import { copyToClipboard } from '../utils/clipboard'
+import { hidesTextAfterCredential } from '../utils/sanitize'
 import { api } from '../api/client'
 import { queryClient } from '../api/queryClient'
 import { falsePositiveIssueUrl } from '../prompts/redactionReport'
@@ -974,6 +975,9 @@ export function CredentialTag({ ordinal, placeholder }: { ordinal: number; place
   const record = credentials.get(ordinal)
   if (!record) return <>{placeholder}</>
   const session = SESSION_TOKEN_RULES.has(record.rule)
+  const label = session ? 'components.redaction.cred_tag_session'
+    : hidesTextAfterCredential(placeholder) ? 'components.redaction.cred_tag_rest_of_line'
+    : 'components.redaction.cred_tag'
   return (
     <>
       {record.label}
@@ -990,7 +994,7 @@ export function CredentialTag({ ordinal, placeholder }: { ordinal: number; place
         className="relative inline-flex min-h-[18px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-[5px] border border-info bg-info-subtle px-1.5 align-[-1px] font-sans text-[11px] leading-4 text-card-fg hover:bg-bg-hover max-[640px]:whitespace-normal [@media(hover:none)]:after:absolute [@media(hover:none)]:after:-inset-[13px] [@media(hover:none)]:after:content-['']"
       >
         <Lock size={12} aria-hidden="true" className="shrink-0" />
-        {i18nT(session ? 'components.redaction.cred_tag_session' : 'components.redaction.cred_tag')}
+        {i18nT(label)}
         {ordinal === firstCredential && <span className="text-muted">· {i18nT('components.redaction.cred_why')}</span>}
       </button>
       <PreviewPanel
@@ -1578,9 +1582,9 @@ export function RedactionCardSlot({ ids }: { ids: string }) {
 // ── markdown wiring ──────────────────────────────────────────────────────
 
 /** Every credential tag the redactor writes, in the order they occur. */
-export const CREDENTIAL_TAG_RE = /\[REDACTED: (?:encoded )?credential\]/g
+export const CREDENTIAL_TAG_RE = /\[REDACTED: (?:encoded credential|credential(?: and text after it)?)\]/g
 /** The same tags, for the injection pass's own scan. */
-const MARKER_RE = /\[REDACTED: (?:encoded )?credential\]/g
+const MARKER_RE = /\[REDACTED: (?:encoded credential|credential(?: and text after it)?)\]/g
 
 type HastParent = HastRoot | HastElement
 

@@ -5,8 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 TAG = "[REDACTED: credential]"
+#: What a value is masked by when its mask runs on past it (``env_drive._drive_value``).
+TEXT_AFTER_TAG = "[REDACTED: credential and text after it]"
 #: The placeholders the credential plan writes (``redaction.CREDENTIAL_REDACTION_TAGS``).
-PLAN_TAGS = (TAG, "[REDACTED: encoded credential]")
+PLAN_TAGS = (TAG, "[REDACTED: encoded credential]", TEXT_AFTER_TAG)
 
 SECRET = "secret"
 IDENTIFIER = "identifier"
@@ -60,6 +62,8 @@ class Hit:
     # (a URL parameter is decided from its URL's start); -1 when it is ``start``. A
     # stream keeps this position uncommitted until the hit itself is committed.
     anchor: int = -1
+    # The placeholder this hit is replaced by when it is not the plan's usual one.
+    tag: str = ""
 
     def rank_key(self) -> tuple[int, int, int, str]:
         """Ascending sort key: higher tier, more certain detector, longer span, lower id."""

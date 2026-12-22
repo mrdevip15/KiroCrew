@@ -26,6 +26,7 @@ from kiro_crew.security import redact_and_truncate
 from kiro_crew.security.credential_sources import credential_records
 from kiro_crew.security.redaction import (
     _OUTLOOK_HOSTS,
+    CREDENTIAL_REDACTION_TAGS,
     _chat_mail_link_spans,
     redact_credentials_with_records,
 )
@@ -590,9 +591,11 @@ _SEGMENT_RUN_RE = re.compile(r"\S+")
 
 
 def _blank_tags(text: str) -> str:
-    """``text`` with every credential tag blanked, so text glued to a tag becomes
-    a run of its own."""
-    return text.replace(REDACTED_CREDENTIAL_TAG, " ")
+    """``text`` with every credential tag blanked (:data:`CREDENTIAL_REDACTION_TAGS`;
+    no tag holds another), so text glued to a tag becomes a run of its own."""
+    for tag in CREDENTIAL_REDACTION_TAGS:
+        text = text.replace(tag, " ")
+    return text
 
 
 def _shows_only(text: str, main: str) -> bool:

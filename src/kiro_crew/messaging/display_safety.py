@@ -174,12 +174,14 @@ DISPLAY_SETTLING_PASSES = 4
 # last-resort reply keeps its words, and stripping them would take them from
 # every word.
 DISPLAY_MARKUP = re.compile(r"[\[\]<>|*_~`]")
-# Tags written by the redactors: the two fixed credential tags. A span of this shape
+# Tags written by the redactors: the fixed credential tags. A span of this shape
 # is kept whoever wrote it, so nothing a reading could act on may enter it. This
 # shape is local because this leaf cannot import the security package;
 # ``test_markdown_link_parentheses.py`` pins it against that package's exported
 # vocabulary.
-_REDACTION_TAG = re.compile(r"\[REDACTED: (?:encoded )?credential\]")
+_REDACTION_TAG = re.compile(
+    r"\[REDACTED: (?:encoded credential|credential(?: and text after it)?)\]"
+)
 
 
 def strip_ansi(text: str) -> str:

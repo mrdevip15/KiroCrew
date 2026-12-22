@@ -339,7 +339,10 @@ async def install_from_registry(
             held ones the resolved row's card lists too (``builtin_owner_held``); an
             update records none. Its ``hosts`` entries approve ``permissions.hosts`` on a
             fresh install only where the resolved row's card listed them and the fetched
-            manifest declares the same (``hosts_grant.card_hosts_consent``).
+            manifest declares the same (``hosts_grant.card_hosts_consent``). Its ``crewApi``
+            entries approve, on a fresh install, the entries for the app's own Bots the
+            fetched manifest declares too (``crew_api_grant.card_consent``); with none
+            sent, none of those is. The app's own chats' entries are approved as declared.
 
     Steps:
     1. Validate the app exists in the trusted registry JSON
@@ -1588,6 +1591,7 @@ async def install_from_registry(
                 ).resolve()
             )
             # Function-local, so this facade owner gains no module name.
+            from kiro_crew.apps.crew_api_grant import card_consent as crew_api_card_consent
             from kiro_crew.apps.hosts_grant import row_hosts_consent  # noqa: PLC0415
 
             reg_result = register_external_app(
@@ -1604,6 +1608,7 @@ async def install_from_registry(
                 agent_tools_consent=agent_tools_consent,
                 tools=tools,
                 hosts_consent=row_hosts_consent(entry, grants_consent),
+                crew_api_consent=crew_api_card_consent(grants_consent),
             )
             if not reg_result.ok:
                 # A refused registration leaves the prior record as it was, so the
@@ -1690,6 +1695,7 @@ async def install_from_registry(
             else:
                 # Function-local, so this facade owner gains no module name.
                 from kiro_crew.apps.builtin_owner_held import card_consent
+                from kiro_crew.apps.crew_api_grant import card_consent as crew_api_card_consent
                 from kiro_crew.apps.hosts_grant import row_hosts_consent
 
                 result = await asyncio.to_thread(
@@ -1698,6 +1704,7 @@ async def install_from_registry(
                     agent_tools_consent=agent_tools_consent,
                     held_consent=card_consent(name, entry, grants_consent),
                     hosts_consent=row_hosts_consent(entry, grants_consent),
+                    crew_api_consent=crew_api_card_consent(grants_consent),
                 )
         log_lines.append(result.message or result.error or "done")
         if not result.ok:

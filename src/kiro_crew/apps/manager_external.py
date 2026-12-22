@@ -87,6 +87,7 @@ def register_external_app(
     agent_tools_consent: list[str] | tuple[str, ...] = (),
     tools: Any = None,
     hosts_consent: list[str] | tuple[str, ...] = (),
+    crew_api_consent: list[str] | tuple[str, ...] = (),
 ) -> AppResult:
     """Register a self-managed app with Kiro Crew's app system.
 
@@ -124,6 +125,10 @@ def register_external_app(
         hosts_consent: The ``hosts`` entries that card listed
             (``hosts_grant.card_hosts_consent``). A fresh registration approves
             ``permissions.hosts`` only when they are exactly what its manifest declares.
+        crew_api_consent: The ``crewApi`` entries that card listed
+            (``crew_api_grant.card_consent``). A fresh registration approves an entry
+            for the app's own Bots only where it is listed; the rest waits on the app's
+            page. The app's own chats' entries are approved as declared.
 
     Returns:
         AppResult indicating success or failure.
@@ -337,6 +342,11 @@ def register_external_app(
             ok=False, name=name, error=f"could not read the approved permissions of {name!r}: {exc}"
         )
     prior_owner_disabled = protected_app_state.owner_disabled(name)
+    if tools is None:
+        # Deferred: ``app_agent_tools`` reads the manager facade, which imports this module.
+        from kiro_crew.apps.app_agent_tools import tool_approval  # noqa: PLC0415
+
+        tools = tool_approval(name, manifest_data, repository=trust_repository)
     approved_grants: dict[str, list[str]] | None
     if not manifest_data:
         if existing:
@@ -356,7 +366,9 @@ def register_external_app(
         # The first manifest of a registration that declared nothing, sent by this
         # owner route: approved as declared, as a first registration with it would be.
         # The sealed store, not the agent-writable app.json, says none came before.
-        approved_grants = _consented_grant_entries(new_permissions)
+        approved_grants = _consented_grant_entries(
+            new_permissions, {"crewApi": list(crew_api_consent)}
+        )
     elif existing:
         approved_grants = _approved_grants_after_manifest_change(
             existing_approved=prior_grants,
@@ -364,9 +376,11 @@ def register_external_app(
             new_permissions=new_permissions,
         )
     else:
-        approved_grants = _consented_grant_entries(new_permissions)
+        approved_grants = _consented_grant_entries(
+            new_permissions, {"crewApi": list(crew_api_consent)}
+        )
         approved_grants["agentTools"] = _card_approved_agent_tools(
-            name, new_permissions, agent_tools_consent
+            name, new_permissions, agent_tools_consent, tools=tools
         )
         # Function-local, so this facade owner gains no module name (``_facade_mirror``).
         from kiro_crew.apps.hosts_grant import GRANT_FAMILY as HOSTS  # noqa: PLC0415
@@ -375,14 +389,12 @@ def register_external_app(
         approved_grants[HOSTS] = approved_on_install(
             _declared_grant_entries(new_permissions), hosts_consent
         )
-    if tools is None:
-        # Deferred: ``app_agent_tools`` reads the manager facade, which imports this module.
-        from kiro_crew.apps.app_agent_tools import tool_approval  # noqa: PLC0415
-
-        tools = tool_approval(name, manifest_data, repository=trust_repository)
-    widened_grants = bool(manifest_data) and any(
-        _widening_entries(name, approved_grants, new_permissions, tools=tools).values()
+    grant_widening = (
+        _widening_entries(name, approved_grants, new_permissions, tools=tools)
+        if manifest_data
+        else {}
     )
+    widened_grants = any(grant_widening.values())
 
     if existing:
         # Build replacement metadata without mutating the persisted snapshot;
@@ -714,7 +726,10 @@ def register_external_app(
             secret=secret,
             notice="session_approval_reconsent",
         )
-    if widened_grants:
+    # Deferred, as above: a first registration does not reach that import.
+    from kiro_crew.apps.crew_api_grant import asked_by_manifest  # noqa: PLC0415
+
+    if asked_by_manifest(grant_widening):
         sel().log_api_access(
             caller="app_register",
             operation="grants_widened",

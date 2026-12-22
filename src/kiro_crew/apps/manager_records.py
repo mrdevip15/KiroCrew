@@ -1109,11 +1109,12 @@ def _import_app_tree_grants_locked() -> None:
         # the owner's (a built-in's start carries the stored one, ``builtin_approved_grants``).
         never_carried = (*_OWNER_APPROVED_FAMILIES, UNATTENDED)
         grants = {**grants, **{family: [] for family in never_carried}}
-        # Nor the pods lifecycle entry: no build wrote it to an app tree, and the
-        # owner approves it only where its trust card or the app's page named it.
+        # Nor the pods lifecycle entry or one for the app's own Bots: no build wrote
+        # them to an app tree; the owner approves them only where a card or the page named them.
+        from kiro_crew.apps.crew_api_grant import without_unshown_bot_entries  # noqa: PLC0415
         from kiro_crew.apps.pods_grant import without_unshown_lifecycle  # noqa: PLC0415
 
-        grants = without_unshown_lifecycle(grants, None)
+        grants = without_unshown_bot_entries(without_unshown_lifecycle(grants, None), None)
         protected_app_state.write_grants_text_locked(name, _approved_grants_text(grants))
     protected_app_state.mark_grants_imported()
 
@@ -1125,16 +1126,17 @@ def _read_approved_grants(name: str) -> dict[str, list[str]] | None:
     nothing. A set stored as "approve what is declared", or one written before a
     family existed, is fixed once to what the manifest declares at this first read
     (:func:`_freeze_declared`), so a later write to the agent-writable manifest
-    widens nothing. A built-in's ``pods`` entry and the ``api`` entries its host-grants
-    row holds read as approved only where the owner approved them on the app's page
-    (``builtin_owner_held``).
+    widens nothing. A set holding a value that is not a list of strings is never fixed:
+    it approves only the entries it names, and no read changes the file. A built-in's
+    ``pods`` entry and the ``api`` entries its host-grants row holds read as approved only
+    where the owner approved them on the app's page (``builtin_owner_held``).
     """
     return _approved_grants(name, strict=False)
 
 
 def _approved_grants(name: str, *, strict: bool) -> dict[str, list[str]]:
     """:func:`_read_approved_grants`; when *strict*, a set that cannot be read or
-    parsed raises instead of approving nothing."""
+    parsed whole raises instead of approving nothing."""
     nothing: dict[str, list[str]] = {family: [] for family in STAGED_GRANT_FAMILIES}
     try:
         _import_app_tree_grants()
@@ -1155,6 +1157,17 @@ def _approved_grants(name: str, *, strict: bool) -> dict[str, list[str]]:
         if strict:
             raise
         return nothing
+    malformed = not (
+        isinstance(raw, dict)
+        and all(
+            isinstance(entries := raw.get(family, []), list)
+            and all(isinstance(entry, str) for entry in entries)
+            for family in STAGED_GRANT_FAMILIES
+        )
+    )
+    if malformed and strict:
+        # Parsing drops such a value, so a writer would store the set without it.
+        raise ValueError("an approved set holds a value that is not a list of entries")
     if isinstance(raw, dict) and raw.get(_AWAITING_MANIFEST_KEY) is True:
         return nothing
     parsed = (
@@ -1162,7 +1175,11 @@ def _approved_grants(name: str, *, strict: bool) -> dict[str, list[str]]:
         if isinstance(raw, dict) and raw.get(_APPROVE_DECLARED_KEY) is True
         else _parse_approved_grants(raw)
     )
-    if parsed is None or not all(family in parsed for family in STAGED_GRANT_FAMILIES):
+    if malformed:
+        # Never fixed to the manifest: storing it would erase the value that parsing drops,
+        # so a family the set lacks approves nothing and the file stays as it is.
+        parsed = {**nothing, **(parsed or {})}
+    elif parsed is None or not all(family in parsed for family in STAGED_GRANT_FAMILIES):
         parsed = _freeze_declared(name, text, parsed)
     # Function-local, so this facade owner gains no module name (``_facade_mirror``).
     from kiro_crew.apps.builtin_owner_held import without_unconsented  # noqa: PLC0415
@@ -1320,15 +1337,25 @@ _OWNER_APPROVED_FAMILIES = (
 )
 
 
-def _card_approved_agent_tools(name: str, declared: Any, consent: Any) -> list[str]:
+def _turned_off(name: str, tools: Any) -> frozenset[str] | None:
+    """What the owner of *name* turned off: from *tools* when the caller has it, else read."""
+    if tools is not None:
+        return tools.revoked
+    return protected_app_state.revoked_agent_tools_or_none(name)
+
+
+def _card_approved_agent_tools(
+    name: str, declared: Any, consent: Any, *, tools: Any = None
+) -> list[str]:
     """The declared ``agentTools`` entries an install card's *consent* approves.
 
     Only entries the card listed and the manifest declares, and never a tool the
     owner turned off on the app's page (``read_revoked_agent_tools``): that tool
-    waits for the owner's turn-on. A revoked list that cannot be read approves none.
+    waits for the owner's turn-on. A revoked list that cannot be read approves none;
+    an on-loop caller passes the *tools* it resolved off-loop (``_widening_entries``).
     """
     shown = {e for e in consent if isinstance(e, str)}
-    revoked = protected_app_state.revoked_agent_tools_or_none(name)
+    revoked = _turned_off(name, tools)
     if revoked is None:
         return []
     return [
@@ -1345,18 +1372,18 @@ def _consented_grant_entries(permissions: Any, shown: Any = None) -> dict[str, l
     The ``pods`` lifecycle entry (``pods_grant.LIFECYCLE_ENTRY``) is approved only when
     *shown*, the entries the owner's trust card listed and sent back, names it: a CLI
     install, a registration and a card rendered by a dashboard from before the entry
-    show no text naming start, restart and delete, so it waits on the app's page.
+    show no text naming start, restart and delete, so it waits on the app's page, as does a
+    ``crewApi`` entry for the app's Bots *shown* omits (``without_unshown_bot_entries``).
     """
+    from kiro_crew.apps.crew_api_grant import without_unshown_bot_entries  # noqa: PLC0415
     from kiro_crew.apps.pods_grant import without_unshown_lifecycle  # noqa: PLC0415
 
     declared = _declared_grant_entries(permissions)
-    return without_unshown_lifecycle(
-        {
-            family: [] if family in _OWNER_APPROVED_FAMILIES else entries
-            for family, entries in declared.items()
-        },
-        shown,
-    )
+    consented = {
+        family: [] if family in _OWNER_APPROVED_FAMILIES else entries
+        for family, entries in declared.items()
+    }
+    return without_unshown_bot_entries(without_unshown_lifecycle(consented, shown), shown)
 
 
 def _approved_grants_after_manifest_change(

@@ -238,6 +238,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _tree_swap_spanned,
         _tree_swap_state,
         _tree_swaps_active,
+        _turned_off,
         _update_in_progress,
         _update_marker_dir,
         _update_retired_tree_prefix,

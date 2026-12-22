@@ -168,7 +168,8 @@ async def _deliver_cron_agent_result(
         return result_text
 
     # A one-shot is removed after a run that did not fail, so its notes offer Done:
-    # an Acknowledge has no later run to apply to. A failed one is kept.
+    # an Acknowledge has no later run to apply to. A failed one is kept. The person
+    # asked to be told this once, so the note waits on them, as a reminder does.
     one_shot = {"one_shot": True} if job.delete_after_run and job.last_status != "error" else {}
     if self.dashboard_state:
         # The line of a tab closed mid-run, whose folder and marks a re-mint restores.
@@ -288,6 +289,7 @@ async def _deliver_cron_agent_result(
             f"Cron: {safe_name}",
             redacted_for_dash,
             meta=notify_meta,
+            waits_on_person=bool(one_shot),
         )
     # The job's own caption replaces the default one on both chat legs ("" = none).
     caption = job.header if isinstance(job.header, str) else None
@@ -487,6 +489,7 @@ async def _deliver_cron_agent_result(
                     f"Cron: {job.name}",
                     f"Warning: Job completed but Slack delivery failed: {exc_msg}",
                     meta={"job_id": job.id, **one_shot},
+                    waits_on_person=bool(one_shot),
                 )
     return result_text
 
@@ -535,7 +538,8 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
         meta: dict[str, str | bool] = {"job_id": job.id}
         if job.delete_after_run:
             meta["one_shot"] = True
-        self.dashboard_state.notify("cron", title, text, meta=meta)
+        # A reminder is what the person asked to be told, one-time or recurring.
+        self.dashboard_state.notify("cron", title, text, meta=meta, waits_on_person=True)
         bell = True
     delivered = False
     if not job.channel:

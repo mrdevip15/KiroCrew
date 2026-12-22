@@ -22,6 +22,7 @@ from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import config_dir
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.notifications.bus import normalize_note
+from kiro_crew.notifications.inbox import enabled_off_loop, expiry_priority, kept_in_ring
 from kiro_crew.owner_only_files import owner_only_opener
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -110,7 +111,8 @@ def _note_ts_epoch(note: dict[str, Any]) -> float | None:
 def sweep_expired_notifications(log: list[dict[str, Any]], *, now: float | None = None) -> int:
     """Remove expired PASSIVE notes in place (RFC Phase 5 TTL sweeper).
 
-    A note expires when it is passive, carries a positive integer ``ttl``
+    A note expires when it is passive (for a note Smart notification held, by the
+    priority it had before: ``inbox.expiry_priority``), carries a positive integer ``ttl``
     (seconds), and ``ts + ttl`` is in the past. Only passive notes sweep —
     critical/default history has recall value and stays until the user acts.
     Notes with unparseable timestamps are kept (never destroy on ambiguity).
@@ -125,8 +127,10 @@ def sweep_expired_notifications(log: list[dict[str, Any]], *, now: float | None 
             # The timestamp is parsed last, and only for a note that can expire:
             # most held notes are not passive or carry no ttl, and parsing theirs
             # decides nothing.
+            # A note Smart notification held expires by the priority it had
+            # (``inbox.expiry_priority``), not by the passive one holding gave it.
             if (
-                note.get("priority") == "passive"
+                expiry_priority(note) == "passive"
                 and isinstance(ttl, int)
                 and not isinstance(ttl, bool)  # bool is an int subclass
                 and ttl > 0
@@ -215,6 +219,40 @@ def _servable_note(line: str) -> dict[str, Any] | None:
         return None
 
 
+def _ring_indexes(notes: list[dict[str, Any]]) -> list[int]:
+    """The indexes of *notes* (oldest first) the recency cap keeps.
+
+    One rule for the load, the rewrite and the file trim, the one the in-memory log
+    keeps (``NotificationCoordinator._trim_held_notes``): with Smart notification
+    on, a note that does not wait leaves before one that does. Its callers run on
+    the notification writer, off the event loop, so it may read the config file;
+    the boot load uses :func:`_within_ring_at_load` instead.
+    """
+    if len(notes) <= _MAX_PERSISTED_NOTIFICATIONS:
+        return list(range(len(notes)))
+    return kept_in_ring(notes, _MAX_PERSISTED_NOTIFICATIONS, on=enabled_off_loop())
+
+
+def _within_ring(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*notes* held to the recency cap by :func:`_ring_indexes`."""
+    if len(notes) <= _MAX_PERSISTED_NOTIFICATIONS:
+        return notes
+    return [notes[index] for index in _ring_indexes(notes)]
+
+
+def _within_ring_at_load(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*notes* as the gateway's boot load keeps them, reading no file.
+
+    The load runs on the event loop before the config watcher has a snapshot, so
+    the setting is unknown there: the rows either ring rule would keep are kept
+    (at most twice the cap, the file's own bound), and the in-memory trim at the
+    next delivery, which reads the live snapshot, applies the one rule.
+    """
+    from kiro_crew.notifications.inbox import kept_now
+
+    return [notes[index] for index in kept_now(notes, _MAX_PERSISTED_NOTIFICATIONS)]
+
+
 def _load_notifications() -> list[dict[str, Any]]:
     """Load persisted notifications from disk (newest last)."""
     path = _notifications_path()
@@ -234,9 +272,8 @@ def _load_notifications() -> list[dict[str, Any]]:
         # live rows permanently. Disk rewrites lazily on
         # the next mutation; the in-memory view is authoritative for serving.
         sweep_expired_notifications(entries)
-        # Keep only the most recent N live rows
-        entries = entries[-_MAX_PERSISTED_NOTIFICATIONS:]
-        return entries
+        # The recency cap, by the store's one ring rule, reading no file on the loop.
+        return _within_ring_at_load(entries)
     except Exception:
         logger.debug("Failed to load notifications", exc_info=True)
         return []
@@ -340,7 +377,7 @@ def _rewrite_notifications(notifications: list[dict[str, str]]) -> bool:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         kept_unservable = _unservable_lines(path)
-        lines = [json.dumps(n) + "\n" for n in notifications[-_MAX_PERSISTED_NOTIFICATIONS:]]
+        lines = [json.dumps(n) + "\n" for n in _within_ring(notifications)]
         atomic_write(path, "".join(kept_unservable + lines), mode=0o600, newline="")
         return True
     except Exception:
@@ -438,6 +475,7 @@ def _maybe_trim_notifications(path: Path) -> _SeenFile | None:
             # or after it leaves the file at a signature that does not match it.
             return _SeenFile(path, before, len(lines))
         live: list[int] = []
+        live_rows: list[dict[str, Any]] = []
         unservable: list[int] = []
         for index, line in enumerate(lines):
             row = _servable_note(line)
@@ -447,9 +485,9 @@ def _maybe_trim_notifications(path: Path) -> _SeenFile | None:
             if sweep_expired_notifications([row]) == 1:
                 continue  # expired passive row -- drop before the cap
             live.append(index)
-        kept = sorted(
-            set(live[-_MAX_PERSISTED_NOTIFICATIONS:]) | set(unservable[-_unservable_cap() :])
-        )
+            live_rows.append(row)
+        kept_live = [live[at] for at in _ring_indexes(live_rows)]
+        kept = sorted(set(kept_live) | set(unservable[-_unservable_cap() :]))
         # atomic_write, not path.write_text: a plain write truncates the file first,
         # so a failure part-way (full disk, crash) would leave a truncated or empty
         # notifications.jsonl and lose the whole history. _rewrite_notifications

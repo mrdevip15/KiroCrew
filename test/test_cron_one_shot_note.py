@@ -3,7 +3,8 @@
 A ``delete_after_run`` job is removed after a run that did not fail, so the note's
 Acknowledge (which tells the job not to repeat an item in later runs) has nothing
 to apply to. A failed one-shot is kept, and its note keeps Acknowledge, except a
-reminder's: that note is the reminder itself.
+reminder's: that note is the reminder itself. The person asked to be told this once,
+so the same notes are marked ``waits_on_person``, and a recurring job's result is not.
 """
 
 from __future__ import annotations
@@ -26,6 +27,11 @@ def _cron_metas(gw) -> list[dict]:
     return [c.kwargs["meta"] for c in calls if c.args[0] == "cron"]
 
 
+def _waits(gw) -> list[bool]:
+    calls = gw.dashboard_state.notify.call_args_list
+    return [c.kwargs.get("waits_on_person", False) for c in calls if c.args[0] == "cron"]
+
+
 def _agent_run_metas(gw, **fields) -> list[dict]:
     _run_callback(gw, _make_job(**fields), stream_result="Time to call the vet")
     return _cron_metas(gw)
@@ -38,6 +44,7 @@ def test_an_agent_result_note_is_marked_only_for_a_one_shot(fields, marked) -> N
     metas = _agent_run_metas(gw, **fields)
     assert len(metas) == 1
     assert metas[0].get("one_shot", False) is marked
+    assert _waits(gw) == [marked]
 
 
 def test_a_one_shot_slack_failure_warning_is_marked_too() -> None:
@@ -46,6 +53,7 @@ def test_a_one_shot_slack_failure_warning_is_marked_too() -> None:
     metas = _agent_run_metas(gw, **ONE_SHOT)
     assert len(metas) == 2
     assert all(m["one_shot"] is True for m in metas)
+    assert _waits(gw) == [True, True]
 
 
 def test_a_failed_one_shot_note_keeps_acknowledge() -> None:
@@ -59,6 +67,7 @@ def test_a_failed_one_shot_note_keeps_acknowledge() -> None:
         metas = _agent_run_metas(gw, **ONE_SHOT)
     assert metas
     assert not any("one_shot" in m for m in metas)
+    assert not any(_waits(gw))
 
 
 @pytest.mark.asyncio
@@ -82,6 +91,7 @@ async def test_a_script_result_note_is_marked_only_for_a_one_shot(fields, marked
     )
     (meta,) = _cron_metas(gw)
     assert meta.get("one_shot", False) is marked
+    assert _waits(gw) == [marked]
 
 
 @pytest.mark.asyncio

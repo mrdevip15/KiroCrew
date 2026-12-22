@@ -644,6 +644,9 @@ def notify_refused(
                 key=_note_key(job.id, key),
                 actions=actions,
                 meta={"deny_job": job.id},
+                # The rule refuses this job's every run until the person allows it or
+                # changes the job, and this is said once per job and rule.
+                waits_on_person=True,
                 i18n={
                     "id": "cron_deny_refused_offer" if offer else "cron_deny_refused",
                     "params": {

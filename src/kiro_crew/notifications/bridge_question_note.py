@@ -71,6 +71,69 @@ def answerable_options(questions: Any) -> tuple[str, list[str]] | None:
     return text, labels
 
 
+#: The most characters a card's brief adds to a chat-app note (:func:`brief_room`).
+BRIEF_MAX = 800
+#: The fewest characters of the background worth showing.
+_BRIEF_BACKGROUND_MIN = 40
+
+
+#: What a reply note holds besides its title, link, question and options: the prompt, the
+#: marks around the parts, the brief's own separators and room for the display pass.
+_REPLY_NOTE_FRAME = 160
+
+
+def _shown_len(text: str) -> int:
+    """*text*'s length once shown: the chat-app display pass adds one character after
+    each mention mark (``messaging.renderer.display_safe_for``)."""
+    return len(text) + text.count("@") + text.count("<!")
+
+
+def _cut_shown(text: str, room: int) -> str:
+    """*text* cut to *room* (at least 0) characters once shown."""
+    while (over := _shown_len(text) - room) > 0:
+        # A character counts for two at most, so half the excess never cuts too much.
+        text = text[: len(text) - (over + 1) // 2]
+    return text
+
+
+def brief_room(title: str, url: str, question: str, labels: list[str]) -> int:
+    """How many characters of brief fit beside a card's question and whole numbered options
+    in the smallest reply note (Discord's), at most :data:`BRIEF_MAX`: the brief never
+    costs the person the reply prompt."""
+    from kiro_crew.notifications.bridge_transport import _ONE_DISCORD_MESSAGE
+
+    options = sum(_shown_len(label) + len("10.  · ") for label in labels)
+    used = _shown_len(title) + len(url) + _shown_len(question) + options + _REPLY_NOTE_FRAME
+    return max(0, min(BRIEF_MAX, _ONE_DISCORD_MESSAGE - used))
+
+
+def brief_lines(brief: Mapping[str, Any] | None, question: Any, room: int = BRIEF_MAX) -> list[str]:
+    """The lines a chat-app note adds for a card's brief: its background, why the person
+    is needed, and *question*'s recommendation with its reason, at most *room*
+    characters together. A line that does not fit is left out, and the
+    background is cut to what the others leave. ``[]`` for a card that has none of them."""
+    lines: list[str] = []
+    why_you = str((brief or {}).get("why_you") or "")
+    if why_you:
+        lines.append(f"Why you: {why_you}")
+    recommended = question.get("recommended") if isinstance(question, Mapping) else None
+    if isinstance(recommended, str) and recommended:
+        reason = question.get("recommended_reason")
+        tail = f" ({reason})" if isinstance(reason, str) and reason else ""
+        lines.append(f"Recommended: {recommended}{tail}")
+    left = room
+    kept: list[str] = []
+    for line in lines:
+        if _shown_len(line) <= left:
+            kept.append(line)
+            left -= _shown_len(line)
+    background = str((brief or {}).get("background") or "")
+    if background and _shown_len(background) > left:
+        fits = left >= _BRIEF_BACKGROUND_MIN
+        background = _cut_shown(background, left - 1) + "…" if fits else ""
+    return [background, *kept] if background else kept
+
+
 def bind_pending_question(
     state: Any, ask_id: str, session_key: str, questions: Any, ttl_s: float
 ) -> tuple[str, list[str]]:
@@ -130,8 +193,12 @@ def publish_pending_question(
     questions: Any,
     session_title: str = "",
     ttl_s: float = 0.0,
+    brief: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Hand one pending-question note to the notification bridge. Never raises.
+
+    *brief* is the card's redacted ``{background, why_you}``; with a single
+    question's recommendation it is added to the note's body (:func:`brief_lines`).
 
     Returns the note handed over, or None when the preview is off, the gateway has
     no bridge, or the note could not be built.
@@ -162,16 +229,14 @@ def publish_pending_question(
         if token:
             meta[ACTION_TOKEN_KEY] = token
             meta[OPTIONS_KEY] = labels
-        payload = payload_from_legacy(
-            "approval",
-            f"Question waiting{where}",
-            body,
-            meta,
-            # Every card can be answered in full in the dashboard, free text included.
-            # ``sid`` is the query the dashboard selects a session by; a bare
-            # ``/chat/<slot>`` path would open whichever chat was active.
-            url=f"/chat?sid={quote(slot_key, safe='')}",
-        )
+        title = f"Question waiting{where}"
+        # Every card can be answered in full in the dashboard, free text included.
+        # ``sid`` is the query the dashboard selects a session by; a bare
+        # ``/chat/<slot>`` path would open whichever chat was active.
+        url = f"/chat?sid={quote(slot_key, safe='')}"
+        room = brief_room(title, url, body, labels)
+        body = "\n\n".join([body, *brief_lines(brief, first if count == 1 else None, room)])
+        payload = payload_from_legacy("approval", title, body, meta, url=url)
         # The bridge is the only sink: the dashboard bell never sees this note.
         return NotificationBus(sink=state._bridge_note).push(payload)
     except Exception:

@@ -484,6 +484,9 @@ async def _alert_cron_failure(
                     f"Cron: {label}{note}",
                     f"{headline}:\n{text}",
                     meta={"job_id": job.id, "failure_hash": fh},
+                    # A held run waits for the person's sign-in, and a refused one stays
+                    # refused until they change what refuses it.
+                    waits_on_person=awaiting_sign_in or denied,
                 )
         except Exception:
             logger.debug("Dashboard notify failed in cron run-failure alert path", exc_info=True)
@@ -594,6 +597,7 @@ async def _alert_cron_auto_paused(
                     # this one; the Slack and channel twins keep theirs.
                     text,
                     meta={"job_id": job.id},
+                    waits_on_person=True,
                 )
                 # Awaited to disk, as the interrupted-run notice is: a pause
                 # landed by stop()'s held-record flush is composed while the

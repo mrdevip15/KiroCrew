@@ -644,6 +644,7 @@ async def accept(
     *,
     steer_first: bool = True,
     text_injected: bool = False,
+    answers: str | None = None,
 ) -> web.Response:
     """Steer a live turn first; otherwise retain the send for one exact-owner cancel.
 
@@ -652,7 +653,10 @@ async def accept(
 
     *text_injected*: the person did not type the text, so the turn it runs as sends
     it as injected context (``queue_for_next_turn``, ``steer_into_running_turn``).
+    *answers*: the wait the send answers, if it named one (``_wait_over_refusal``).
     """
+    from kiro_crew.dashboard.chat_handlers import late_wait_over_refusal
+
     state = request.app["state"]
     turn = turn_state(slot)
     # Whether this send waits behind a turn that is live (or about to be):
@@ -680,6 +684,8 @@ async def accept(
         return _sc_entry.chat_replay_response(queued_admission, slot_key=slot.key)
     if (closed := await _sc_entry.refuse_if_slot_closed(state, slot, queued_admission)) is not None:
         return closed
+    if (over := await late_wait_over_refusal(slot, answers, queued_admission)) is not None:
+        return over
     qid = queue_for_next_turn(
         state,
         slot,

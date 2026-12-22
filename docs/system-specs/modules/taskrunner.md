@@ -1165,7 +1165,7 @@ Notifications with a run are prefixed with `[run.name]`, falling back to the spe
 | Plan ready | Plan ready | Step list |
 | Task passed | Done: Task N/M | Title + bounded result preview |
 | Task failed | Error: Task N/M failed | Title + error |
-| Step asked the user | Task N needs input | Title + the question + "Edit this step with your answer, then Resume." |
+| Step asked the user | Task N needs input | Title + the question + "In Task Runner, edit this step with your answer, then press Resume." |
 | Task completed | Task completed | Steps passed/failed, elapsed, tokens, folder (for a git run, the repository its branch is in: the run's worktree is removed as it ends; a worktree `finalize` keeps for uncommitted work (§ Git Coordination, Finalize) is named instead, with a `Not committed:` line and the branch marked as checked out there), full step list |
 | Task error | Error: Task error | Exception message |
 | Stall warning | Warning: Task may be stalled | Minutes since last activity |

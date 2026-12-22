@@ -161,7 +161,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.cron_runs import (  # noqa: F401
         _HISTORY_PAGE_MAX,
-        _ack_job,
+        _cron_write,
         _history_page,
         _member_own_job_guard,
         _run_target_missing,
@@ -260,10 +260,13 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         take_stored_created_at,
     )
     from kiro_crew.dashboard.cron_note_ack import (  # noqa: F401
-        cron_item_already_recorded,
+        clear_cron_item_recorded,
+        cron_ack_pending,
+        cron_item_pending,
         cron_note_transition,
         mark_cron_item_recorded,
         new_ack_id,
+        recorded_cron_item,
     )
     from kiro_crew.dashboard.cron_timeout_field import (  # noqa: F401
         timeout_secs_from_body,

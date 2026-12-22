@@ -13,12 +13,13 @@ import asyncio
 import gc
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
 from slack_sdk.errors import SlackApiError
 
+from kiro_crew.slack import scope_probe
 from kiro_crew.slack.client import RealSlackClient, SlackClientOps
 from kiro_crew.slack.scope_probe import (
     UNREADABLE_ERRORS,
@@ -92,6 +93,16 @@ class TestWarnUnreadableTrackedChannels:
         assert kind == "agent"
         assert "C_PRIV" in body
         assert kwargs["meta"] == {"channels": ["C_PRIV"]}
+        assert kwargs["waits_on_person"] is True
+
+    @pytest.mark.parametrize(
+        "error, waits",
+        [("missing_scope", True), ("feature_disabled", False), ("not_allowed_token_type", False)],
+    )
+    def test_a_capability_note_waits_only_for_a_permission_to_give(self, error, waits):
+        notify = MagicMock()
+        scope_probe.capability_notifier(notify)("code_channels", error)
+        assert notify.call_args.kwargs["waits_on_person"] is waits
 
     @pytest.mark.asyncio
     async def test_channel_not_found_warns(self, caplog):
@@ -132,9 +143,7 @@ class TestWarnUnreadableTrackedChannels:
 
     @pytest.mark.asyncio
     async def test_mixed_set_probes_all_and_aggregates_one_note(self):
-        slack = ProbeStubClient(
-            {"C_A": "missing_scope", "C_B": None, "C_C": "channel_not_found"}
-        )
+        slack = ProbeStubClient({"C_A": "missing_scope", "C_B": None, "C_C": "channel_not_found"})
         notes: list[tuple] = []
         result = await warn_unreadable_tracked_channels(
             slack,

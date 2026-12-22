@@ -298,11 +298,8 @@ class TestAckHandlers:
         orch.dashboard_state = ds
         await ix._handle_cron_ack(_payload(), {"value": "job1"}, "C1", "m1")
         ds.ack_notification.assert_awaited_once_with("n1")
-        # The real ack broadcasts once itself, and the handler broadcasts once more.
-        assert ds.broadcast_ws.call_args_list == [
-            call("notification_ack", {"ts": "n1"}),
-            call("notification_ack", {"ts": "n1"}),
-        ]
+        # The ack tells the open dashboards itself, once, with the state it saved.
+        assert ds.broadcast_ws.call_args_list == [call("notification_ack", {"ts": "n1"})]
         assert _acked_by_ts(tmp_path) == {"n1": True, "n2": True, "n3": False}
 
     @pytest.mark.asyncio

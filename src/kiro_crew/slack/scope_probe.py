@@ -61,7 +61,7 @@ def log_probe_failure(task: asyncio.Task[dict[str, str]]) -> None:
 async def warn_unreadable_tracked_channels(
     slack: "SlackClientOps",
     channel_ids: Iterable[str],
-    notify: Callable[..., None] | None = None,
+    notify: Callable[..., object] | None = None,
 ) -> dict[str, str]:
     """Probe each tracked channel's history readability; warn on failures.
 
@@ -98,6 +98,7 @@ async def warn_unreadable_tracked_channels(
                     f"If these are private channels, {_REINSTALL_HINT}"
                 ),
                 meta={"channels": sorted(unreadable)},
+                waits_on_person=True,
             )
         except Exception:
             logger.debug("scope-probe notification failed", exc_info=True)
@@ -369,7 +370,7 @@ async def refresh_capabilities(client: Any, *, probe_code_channels: bool = False
         logger.debug("Slack capability probe failed", exc_info=True)
 
 
-def capability_notifier(notify: Callable[..., None] | None) -> Callable[[str, str], None] | None:
+def capability_notifier(notify: Callable[..., object] | None) -> Callable[[str, str], None] | None:
     """A ``features.set_capability_notifier`` callback posting one dashboard note."""
     if notify is None:
         return None
@@ -388,6 +389,8 @@ def capability_notifier(notify: Callable[..., None] | None) -> Callable[[str, st
             f"{labels.get(feature, feature)} is on in Settings, but "
             f"{reasons.get(error, error)}. Slack keeps working as before.",
             meta={"feature": feature, "error": error},
+            # Only a missing permission is the person's to give.
+            waits_on_person=error == "missing_scope",
         )
 
     return _notify

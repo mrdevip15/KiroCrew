@@ -25,6 +25,24 @@ _ORIGIN_TITLE_ENDINGS = (
     "resumed after a gateway restart",
 )
 
+#: How the titles (lower case) of the notices about a run that stays paused until the
+#: person acts end: a step that asked them something, a step they were asked to approve
+#: and that was refused, and a run a gateway restart left paused. A step waiting for its
+#: approval is not one: that approval is listed on its own.
+_PAUSED_TITLE_ENDINGS = (
+    "needs input",
+    "denied",
+    "not auto-resumed",
+)
+
+
+def waits_on_person(title: str) -> bool:
+    """Whether a run notice titled *title* says the run is paused until the person acts.
+
+    Matched on how the title ends, for the reason :func:`reaches_origin` gives.
+    """
+    return title.rstrip().lower().endswith(_PAUSED_TITLE_ENDINGS)
+
 
 def reaches_origin(title: str) -> bool:
     """Whether a run notice titled *title* also goes to the run's conversation.

@@ -1108,6 +1108,15 @@ def rail_parts(
     return parts
 
 
+#: Added to the ``[OPTIONS:]`` paragraph while Smart notification is
+#: on (``notifications.inbox``), after its last sentence and before its closing ")".
+OPTIONS_BRIEF_SENTENCE = (
+    " Before the tag, say why the person is needed, which choice you recommend and"
+    " why, and what each choice leads to later: they may read it in the"
+    " notification center with no other context."
+)
+
+
 def interactive_guidance(
     *,
     interactive: bool,
@@ -1144,6 +1153,11 @@ def interactive_guidance(
 
     _interactive_guidance: list[str] = []
     if interactive:
+        from kiro_crew.notifications import inbox
+
+        # Smart notification lists the reply in the notification centre, where the
+        # person reads it with no context: the reply before the tag is the brief.
+        brief = OPTIONS_BRIEF_SENTENCE if inbox.enabled() else ""
         _interactive_guidance.append(
             "\n\n(If presenting choices, end with [OPTIONS: choice1 | choice2 | choice3] "
             "as the very last line — exactly once, nothing after it. "
@@ -1151,7 +1165,8 @@ def interactive_guidance(
             'in the user\'s voice as an instruction to you — "Merge it now", not '
             '"I\'ll merge it". Make each choice self-contained — any single one can '
             "be sent alone, so never write a choice that merely modifies a sibling "
-            '("Include the stop button too"); fold the base action into it.)'
+            '("Include the stop button too"); fold the base action into it.'
+            f"{brief})"
         )
         if conductor_thread:
             from kiro_crew import agent as agent_mod

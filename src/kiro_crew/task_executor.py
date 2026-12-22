@@ -263,7 +263,8 @@ async def _pause_on_options(run: Project, task: Task, on_notify: Callable) -> bo
         run.error = f"Task {task.index} is waiting on input — paused: {question}"
     await on_notify(
         f"Task {task.index} needs input",
-        f"{task.title}\n{question}\n{_ANSWER_HINT}",
+        f"{task.title}\n\n{question}\n\n"
+        "In Task Runner, edit this step with your answer, then press Resume.",
         run=run,
     )
     return True

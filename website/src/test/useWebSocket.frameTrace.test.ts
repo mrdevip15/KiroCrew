@@ -1066,6 +1066,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query resetQueries ["file-diff-summary"]',
     'query resetQueries ["file-diff-hunks"]',
     'query resetQueries ["file-diff-lines"]',
+    'query resetQueries ["notifications","inbox"]',
   ],
   "credential_redaction_changed without a boolean": [
     'query invalidateQueries ["credential-redaction"]',
@@ -1074,6 +1075,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query resetQueries ["file-diff-summary"]',
     'query resetQueries ["file-diff-hunks"]',
     'query resetQueries ["file-diff-lines"]',
+    'query resetQueries ["notifications","inbox"]',
   ],
   "skills.pending_changed": [
     'query invalidateQueries ["skills-pending"]',
@@ -1117,6 +1119,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
   ],
   "session_summary": [
     'query invalidateQueries ["session-summary","slot-a"]',
+    'query invalidateQueries ["notifications","inbox"]',
   ],
   "pins_changed": [
     'query invalidateQueries ["chat-pins","slot-a"]',

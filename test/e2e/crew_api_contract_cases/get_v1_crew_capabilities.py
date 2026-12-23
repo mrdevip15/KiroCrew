@@ -8,9 +8,10 @@ from e2e.crew_api_contract_spec import APP, OWNER, Case
 
 #: The features this gateway serves an app: POST /v1/files and background responses.
 SERVED = {"file_uploads", "background"}
-#: The owner's chat routes also carry what the engine said of each tool call, and the owner
-#: can create a chat (POST /v1/crew/chats) and change one (PATCH /v1/crew/chats/{chat_id}).
-OWNER_SERVED = SERVED | {"tool_call_details", "chat_create", "chat_edit"}
+#: The owner's chat routes also carry what the engine said of each tool call, the owner
+#: can create a chat (POST /v1/crew/chats) and change one (PATCH /v1/crew/chats/{chat_id}),
+#: and only the owner reads a Bot's health.
+OWNER_SERVED = SERVED | {"tool_call_details", "chat_create", "chat_edit", "bot_health"}
 
 
 def _served(features: Any) -> set[str]:

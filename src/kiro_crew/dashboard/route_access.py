@@ -380,6 +380,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/owner/bots/{slug}/avatar"): RouteAccess(
         "crew_api.owner_bots.avatar", PREVIEW
     ),
+    # Owner gate, then the machine owner alone: whether the Bot's own chat moves
+    # (crew_api_owner_bot_health).
+    # Contract test: test_crew_api_owner_bot_health.py.
+    ("GET", "/v1/crew/owner/bots/{slug}/health"): RouteAccess(
+        "crew_api.owner_bots.health", PREVIEW
+    ),
     # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
     # Goals tab's /api/members/{slug}/goals routes, same handlers.
     # Contract test: test_crew_api_owner_goals.py.

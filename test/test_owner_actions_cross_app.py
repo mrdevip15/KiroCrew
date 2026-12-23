@@ -310,7 +310,7 @@ def test_an_attach_a_tool_asked_for_records_the_asking_app(monkeypatch) -> None:
         seen.append(kw["facts"])
         return SimpleNamespace(id="j1")
 
-    async def preflight(job: Any) -> dict:
+    async def preflight(state: Any, job: Any) -> dict:
         return {"ok": True}
 
     async def update_facts(state: Any, job_id: str, facts: dict) -> Any:
@@ -325,7 +325,7 @@ def test_an_attach_a_tool_asked_for_records_the_asking_app(monkeypatch) -> None:
         ),
     )
     monkeypatch.setattr(ha, "create", create)
-    monkeypatch.setattr(ha, "checked_preflight", lambda _state, job: preflight(job))
+    monkeypatch.setattr(ha, "preflight", preflight)
     monkeypatch.setattr(ha, "preflight_facts", lambda p: {})
     monkeypatch.setattr(ha, "update_facts", update_facts)
     monkeypatch.setattr(hosts_sdk, "host_view", lambda job: {})

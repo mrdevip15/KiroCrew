@@ -149,3 +149,17 @@ async def test_no_attach_card_is_asked_for_where_the_lane_is_not_offered(
     with pytest.raises(request_kinds.BadRequest) as caught:
         await request_kinds._resolve_attach(world.state, args, APP)
     assert caught.value.code == hosts.UNKNOWN_PROVIDER
+
+
+@pytest.mark.asyncio
+async def test_a_check_once_the_detach_started_is_refused(world) -> None:  # noqa: F811
+    from kiro_crew.apps.hosts_sdk import _mark_requested
+
+    status, answer = await _call(
+        world, "owner", "POST", routes.ATTACHED_PATH, _attach_body(acknowledged=True)
+    )
+    job = world.state.cloud_launch_store.get(answer["job_id"])
+    await _mark_requested(world.state, job)
+    status, answer = await _by_card(world, "host.check", {"app": APP, "job_id": job.id})
+    assert status == 409 and answer["code"] == ha.BEING_DETACHED
+    assert world.state.cloud_launch_store.get(job.id).attach == job.attach

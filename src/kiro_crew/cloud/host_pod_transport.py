@@ -8,6 +8,7 @@ taking a pod's token from the job's hand-over over a forward (:func:`fetch_token
 
 No script and no answer carries a secret or a byte of the bundle: a lane may keep both
 where others can read them (the built-in lane does, in the account's command history).
+The one exception is sealed: the ``key`` verb's pack, which only the host can open, once.
 
 Core bounds every call into the lane itself (:func:`bounded`): a ``run`` gets the verb's wait
 plus :data:`RUN_GRACE_SECS`, a ``forward`` its ready time plus :data:`FORWARD_GRACE_SECS`. A
@@ -25,6 +26,7 @@ import time
 from typing import Any, Callable, Optional, TypeVar
 
 from kiro_crew.cloud import host_pod_scripts, ssm
+from kiro_crew.cloud.attach_engine import RecipientChanged
 from kiro_crew.platform.interfaces_pods import PodForward, PodTransport, PodTransportError
 
 #: The interface a forward's local end is on. Never another.
@@ -128,23 +130,31 @@ def parse_result(stdout: str) -> Optional[dict[str, Any]]:
 
 
 def run_verb(
-    transport: PodTransport, verb: str, *args: str, total_wait: int = 90
+    transport: PodTransport, verb: str, *args: str, total_wait: int = 90, stdin: str = ""
 ) -> dict[str, Any]:
     """Run *verb* on the host through *transport* and return its answer. Blocking.
+
+    *stdin* is the line a verb of ``host_pod_scripts.STDIN_VERBS`` reads; it travels in
+    the script, as the job's standard input. The job's files are the transport's own
+    ``job_files`` when it names a set (the attach lane's), else ``JOB_FILES``.
 
     Raises :class:`HostPodError` when the job answered ``ok: false``,
     :class:`TransportFailed` when there is no answer (only the first :data:`OUTPUT_KEPT`
     characters of output are read, so an answer longer than that has none) or the lane
     could not run the script (:class:`TransportTimedOut` when it did not return in time),
-    and whatever else the lane raises.
+    and whatever else the lane raises: ``attach_engine.RecipientChanged`` as it is, so a
+    caller can tell an attached host whose destination moved.
     """
-    text = host_pod_scripts.script(verb, *args)
+    files = getattr(transport, "job_files", host_pod_scripts.JOB_FILES)
+    text = host_pod_scripts.script(verb, *args, stdin=stdin, files=files)
     try:
         result = bounded(
             lambda: transport.run(text, timeout_secs=total_wait),
             total_wait + RUN_GRACE_SECS,
             "run the command",
         )
+    except RecipientChanged:
+        raise
     except PodTransportError as exc:
         raise TransportFailed(str(exc) or "the host's lane could not run the command") from None
     stdout = (result.stdout or "")[:OUTPUT_KEPT]
@@ -194,6 +204,8 @@ def open_forward(transport: PodTransport, remote_port: int) -> tuple[PodForward,
                 late=close_forward,
             )
             break
+        except RecipientChanged:
+            raise
         except PodTransportError as exc:
             # Another process took the port between the pick and the lane's bind: a lane
             # says so (``port_taken``), and a fresh port is tried.

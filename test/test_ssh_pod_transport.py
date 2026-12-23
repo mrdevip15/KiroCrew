@@ -294,7 +294,7 @@ def test_the_preflight_names_the_missing_proxy_helper(fake, monkeypatch) -> None
     # The account attach recorded (``ssh -G`` still resolves to it), so the run is made.
     seen_at_attach = {"user": "fakeuser", "hostname": DEST.rpartition("@")[2]}
     job = SimpleNamespace(profile=DEST, attach=seen_at_attach, provider_id=ae.ATTACH_PROVISIONER_ID)
-    seen = asyncio.run(asyncio.wait_for(ha.preflight(job), default_timeout()))
+    seen = asyncio.run(asyncio.wait_for(ha.probe(job), default_timeout()))
     assert seen["code"] == st.PROXY_TOOL_MISSING and seen["missing_command"] == "proxy-helper"
     assert "proxy-helper" in seen["missing"][0]
 

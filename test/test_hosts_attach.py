@@ -300,6 +300,9 @@ def test_clean_keeps_a_folder_shared_through_another_ssh_alias(world, app, monke
     assert not info["cleaned"] and (pods / "p2").is_dir() and not (pods / "p1").exists()
     assert "another attachment" in info["left_behind"]
     assert world.state.cloud_launch_store.get(other.id).app_pods == ["p2"]
+    assert any(
+        r["operation"] == "hosts.pod.key_remove" and r["outcome"] == "allowed" for r in world.rows
+    )
     _, last = _run(ha.detach(world.state, other, clean=True))
     assert last["cleaned"] and not pods.parent.exists()
 
@@ -446,6 +449,158 @@ def test_a_stop_the_host_job_refused_keeps_the_pod_and_its_folder(world, monkeyp
     assert (world.host.home / "kirocrew-host-pods" / "pods" / "p1").is_dir()
 
 
+@pytest.mark.parametrize("verb", ["up", "status", "restart", "down", "logs", "api", "open"])
+def test_repointed_alias_takes_no_remote_pod_operation(world, monkeypatch, verb) -> None:
+    from kiro_crew.apps import host_pods_key as key
+    from kiro_crew.apps import pods_sdk
+    from kiro_crew.cloud import host_pod_bundle as bundle
+
+    job = _with_pod(world)
+    _run(ha.update_facts(world.state, job.id, {"preflight": {"ok": True}, "resolved_port": 22}))
+    monkeypatch.setenv("FAKE_SSH_G", "user fakeuser\nhostname other.test\nport 22\n")
+    monkeypatch.setattr(bundle, "build", lambda *a, **k: bundle.Bundle("github", b"", ""))
+
+    async def owner(*args):
+        return ""
+
+    monkeypatch.setattr(pods_sdk, "host_owner_refusal", owner)
+    monkeypatch.setattr("kiro_crew.apps.host_pods_sdk.browser_here", lambda _r: True)
+    sent = []
+
+    def remote(*args, **kwargs):
+        sent.append(True)
+        raise AssertionError("sent a pod operation to the new recipient")
+
+    monkeypatch.setattr(st.SshPodTransport, "run", remote)
+    monkeypatch.setattr(st.SshPodTransport, "forward", remote)
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": world.state})
+    if verb == "api":
+        call = sdk.pod_api(job.id, "p1", "GET", "/api/health")
+    elif verb == "open":
+        call = sdk.pod_open(job.id, "p1", request={"owner": True})
+    else:
+        call = sdk.pod(job.id, verb, "p1", checkout=str(world.host.home), commit="a" * 40)
+    with pytest.raises(hosts.AppHostRefused) as caught:
+        _run(call)
+    assert caught.value.code == key.RECIPIENT_CHANGED
+    assert not sent
+
+
+@pytest.mark.parametrize("operation", ["up", "open"])
+def test_detach_drains_an_admitted_pod_operation_before_cleanup(world, monkeypatch, operation):
+    from kiro_crew.apps import host_pods_key as key
+    from kiro_crew.apps import host_pods_sdk as pods
+    from kiro_crew.apps import pods_sdk
+    from kiro_crew.cloud import host_pod_bundle as bundle
+    from kiro_crew.cloud import host_pod_transport as tr
+    from kiro_crew.testing.wait import await_until
+
+    job = _with_pod(world)
+    _run(ha.update_facts(world.state, job.id, {"preflight": {"ok": True}}))
+    monkeypatch.setattr(bundle, "build", lambda *a, **k: bundle.Bundle("github", b"", ""))
+    monkeypatch.setattr(key, "carry", lambda job: key.Carry(False, "", ""))
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": world.state})
+    history = []
+    close = pods.close_job_forwards
+
+    async def flow():
+        entered, resume = asyncio.Event(), asyncio.Event()
+
+        async def dispatch(lane, verb, *args, **kwargs):
+            if verb in ("url", "start"):
+                entered.set()
+                await await_until(resume)
+                history.append(verb)
+            return {"port": 12345, "status": "up"}
+
+        async def drain(state, jid):
+            # Resume the admitted dispatch once teardown reaches the drain.
+            asyncio.get_running_loop().call_soon(resume.set)
+            await close(state, jid)
+            history.append("drained")
+
+        async def token(*args):
+            return "test-token"
+
+        async def owner(*args):
+            return ""
+
+        async def act():
+            if operation == "open":
+                await sdk.pod_open(job.id, "p1", request={"owner": True})
+            else:
+                await sdk.pod(job.id, "up", "p1", checkout=str(world.host.home), commit="b" * 40)
+
+        def send(lane, verb, *args, **kwargs):
+            history.append(verb)
+            return {"ok": True}
+
+        monkeypatch.setattr(pods, "_verb", dispatch)
+        monkeypatch.setattr(pods, "_take_token", token)
+        monkeypatch.setattr(pods_sdk, "host_owner_refusal", owner)
+        monkeypatch.setattr("kiro_crew.apps.host_pods_sdk.browser_here", lambda _r: True)
+        monkeypatch.setattr(tr, "open_forward", lambda *args: (object(), 12345))
+        monkeypatch.setattr(tr, "close_forward", lambda _: history.append("closed"))
+        monkeypatch.setattr(tr, "run_verb", send)
+        monkeypatch.setattr(pods, "close_job_forwards", drain)
+        task = asyncio.create_task(act())
+        try:
+            await await_until(entered)
+            _, info = await ha.detach(world.state, job)
+            assert info["pods_stopped"] == ["p1"]
+        finally:
+            resume.set()
+            if operation == "open":
+                # The open resumed after the detach began: it hands out no link.
+                with pytest.raises(hosts.AppHostRefused) as refused:
+                    await await_until(task)
+                assert refused.value.code == pods.HOST_NOT_READY
+            else:
+                await await_until(task)
+        try:
+            assert not pods._forwards(world.state)
+        finally:
+            await close(world.state, job.id)
+
+    _run(flow())
+    assert history.index("url" if operation == "open" else "start") < history.index("drained")
+    assert history.index("drained") < history.index("down")
+    if operation == "open":
+        assert history.index("closed") < history.index("drained")
+
+
+def test_alias_checked_again_before_the_bundle_forward(world, monkeypatch):
+    from kiro_crew.apps import host_pods_key as key
+    from kiro_crew.cloud import host_pod_bundle as bundle
+    from kiro_crew.platform.interfaces_pods import PodRunResult
+
+    job = _with_pod(world)
+    _run(ha.update_facts(world.state, job.id, {"preflight": {"ok": True}, "resolved_port": 22}))
+    monkeypatch.setattr(key, "carry", lambda _: key.Carry(False, "", ""))
+    monkeypatch.setattr(bundle, "build", lambda *a, **k: bundle.Bundle("bundle", b"x", "a" * 64))
+    recipient = st.SshConfig("fakeuser", DEST, 22, True, False)
+    monkeypatch.setattr(st, "read_config", lambda *_: recipient)
+    sent = []
+
+    def start(*args, **kwargs):
+        nonlocal recipient
+        sent.append("start")
+        recipient = recipient._replace(port=2222)
+        return PodRunResult(0, 'KCHP-RESULT {"ok":true}\n', "")
+
+    def forward(*args, **kwargs):
+        sent.append("forward")
+        raise AssertionError("opened a bundle forward to the new recipient")
+
+    monkeypatch.setattr(st.SshPodTransport, "run", start)
+    monkeypatch.setattr(st.SshPodTransport, "forward", forward)
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": world.state})
+    with pytest.raises(hosts.AppHostRefused) as caught:
+        _run(sdk.pod(job.id, "up", "p1", checkout=str(world.host.home), commit="b" * 40))
+    assert caught.value.code == key.RECIPIENT_CHANGED
+    assert sent == ["start"]
+
+
 def test_clean_refuses_a_symlinked_pods_folder(world, tmp_path) -> None:
     job = _attach(world)
     target = tmp_path / "elsewhere"
@@ -498,7 +653,9 @@ def test_detach_runs_nothing_on_a_host_its_alias_no_longer_reaches(world, monkey
     monkeypatch.setenv("FAKE_SSH_G", "user fakeuser\nhostname other-box.test\nport 22\n")
     updated, info = _run(ha.detach(world.state, job, clean=True))
     assert updated.removed_at and info["pods_left"] == ["p1"] and info["pods_stopped"] == []
-    assert info["cleaned"] is False and "no longer resolves" in info["left_behind"]
+    from kiro_crew.apps import host_pods_key as hpk
+
+    assert info["cleaned"] is False and hpk.RECIPIENT_NOTE in info["left_behind"]
     assert (world.host.home / "kirocrew-host-pods" / "pods" / "p1").is_dir()
     assert all("-G" in argv for argv in calls(world.log))
 
@@ -567,7 +724,7 @@ def test_a_preflight_runs_nothing_where_the_alias_now_reaches_another_account(
 ) -> None:
     job = _attach(world)
     monkeypatch.setenv("FAKE_SSH_G", "user someone-else\nhostname %s\nport 22\n" % DEST)
-    seen = _run(ha.checked_preflight(world.state, job))
+    seen = _run(ha.preflight(world.state, job))
     assert seen["ok"] is False and seen["code"] == ae.RECIPIENT_CHANGED
     assert all("-G" in argv for argv in calls(world.log))
 
@@ -577,7 +734,7 @@ def test_a_check_runs_nothing_once_a_detach_has_started(world) -> None:
     fresh = world.state.cloud_launch_store.get(job.id)
     fresh.removal_requested_at = 1.0
     world.state.cloud_launch_store.save(fresh)
-    seen = _run(ha.checked_preflight(world.state, job))
+    seen = _run(ha.preflight(world.state, job))
     assert seen["code"] == ha.BEING_DETACHED and calls(world.log) == []
 
 
@@ -599,12 +756,12 @@ def test_a_detach_waits_for_a_check_already_running(world, monkeypatch) -> None:
         order.append("detach")
         return await real(*args, **kwargs)
 
-    monkeypatch.setattr(ha, "preflight", _probe)
+    monkeypatch.setattr(ha, "probe", _probe)
     monkeypatch.setattr(ha, "_detach_once", _once)
 
     async def _both() -> list:
         gates.update(started=asyncio.Event(), release=asyncio.Event())
-        check = asyncio.ensure_future(ha.checked_preflight(world.state, job))
+        check = asyncio.ensure_future(ha.preflight(world.state, job))
         await gates["started"].wait()
         gone = asyncio.ensure_future(ha.detach(world.state, job))
         # The detach is parked on the lock the probe holds: it never reaches _detach_once.
@@ -638,34 +795,32 @@ def test_the_sweep_leaves_a_host_a_detach_is_working_on(world) -> None:
 
 def test_the_preflight_reads_the_host_over_ssh_and_names_its_driver(world) -> None:
     job = _attach(world)
-    seen = _run(ha.preflight(job))
+    seen = _run(ha.preflight(world.state, job))
     assert seen["driver"] == "installed" and "detached runner" in seen["driver_reason"]
     assert seen["platform"] in ("Linux", "Darwin") and seen["runner"] == "detached"
     assert isinstance(seen["missing"], list) and seen["checked_at"] > 0
 
 
-def test_the_preflight_builds_its_probe_off_the_event_loop(world, monkeypatch) -> None:
+def test_the_preflight_builds_its_script_off_the_event_loop(world, monkeypatch) -> None:
+    import threading
+
     from kiro_crew.cloud import host_pod_scripts as hps
 
-    on_loop: list[bool] = []
-    build = hps.script
+    built = hps.script
+    threads: list[bool] = []
 
-    def watched(*args: Any, **kwargs: Any) -> str:
-        try:
-            asyncio.get_running_loop()
-            on_loop.append(True)
-        except RuntimeError:
-            on_loop.append(False)
-        return build(*args, **kwargs)
+    def script(*args: Any, **kwargs: Any) -> str:
+        threads.append(threading.current_thread() is threading.main_thread())
+        return built(*args, **kwargs)
 
-    monkeypatch.setattr(hps, "script", watched)
-    _run(ha.preflight(_attach(world)))
-    assert on_loop == [False]
+    monkeypatch.setattr(hps, "script", script)
+    seen = _run(ha.preflight(world.state, _attach(world)))
+    assert seen["driver"] == "installed" and threads == [False]
 
 
 def test_a_preflight_that_cannot_connect_names_why(world, monkeypatch) -> None:
     monkeypatch.setenv("FAKE_SSH_FAIL", "Host key verification failed.")
-    seen = _run(ha.preflight(_attach(world)))
+    seen = _run(ha.preflight(world.state, _attach(world)))
     assert seen["ok"] is False and seen["code"] == st.HOST_KEY_UNKNOWN
     assert "known hosts" in seen["missing"][0]
 
@@ -682,8 +837,77 @@ def test_a_windows_host_is_refused_clearly(world, monkeypatch) -> None:
     monkeypatch.setattr(
         ae, "engine_for_job", lambda job: SimpleNamespace(pod_transport=lambda **k: _Windows())
     )
-    seen = _run(ha.preflight(_attach(world)))
+    seen = _run(ha.preflight(world.state, _attach(world)))
     assert seen["code"] == "platform_unsupported" and "Windows" in seen["missing"][0]
+
+
+def test_a_preflight_after_the_alias_moved_sends_nothing(world, monkeypatch) -> None:
+    from kiro_crew.apps import host_pods_key as key
+
+    job = _attach(world)
+    moved = st.SshConfig("fakeuser", "other.example.test", 22, True, False)
+    monkeypatch.setattr(st, "read_config", lambda *_: moved)
+    seen = _run(ha.preflight(world.state, job))
+    assert seen["ok"] is False and seen["reached"] is False
+    assert seen["code"] == key.RECIPIENT_CHANGED and calls(world.log) == []
+
+
+def test_a_preflight_once_the_detach_started_sends_nothing(world) -> None:
+    from kiro_crew.apps.hosts_sdk import _mark_requested
+
+    job = _attach(world)
+    _run(_mark_requested(world.state, job))
+    seen = _run(ha.preflight(world.state, job))
+    assert seen["code"] == ha.BEING_DETACHED and calls(world.log) == []
+
+
+def test_a_detach_cleans_only_after_an_admitted_preflight_ends(world, monkeypatch) -> None:
+    import threading
+
+    from kiro_crew.cloud import host_pod_scripts as hps
+    from kiro_crew.platform.interfaces_pods import PodRunResult
+
+    seen: list[str] = []
+    probing, release = threading.Event(), threading.Event()
+
+    class _Lane:
+        def run(self, script: str, *, timeout_secs: float) -> PodRunResult:
+            if script == hps.CLEAN_SCRIPT:
+                seen.append("clean")
+                return PodRunResult(0, 'KCHP-RESULT {"ok": true}\n', "")
+            seen.append("probe")
+            probing.set()
+            release.wait(FALLBACK_TIMEOUT_SECS)
+            seen.append("probe done")
+            return PodRunResult(0, "", "")
+
+        def close_shared(self) -> None:
+            pass
+
+    lane = _Lane()
+    monkeypatch.setattr(
+        ae, "engine_for_job", lambda job: SimpleNamespace(pod_transport=lambda **k: lane)
+    )
+    job = _attach(world)
+
+    async def both() -> dict:
+        from kiro_crew.apps import host_pods_sdk as pods
+        from kiro_crew.testing.wait import async_wait_until
+
+        store = world.state.cloud_launch_store
+        check = asyncio.ensure_future(ha.preflight(world.state, job))
+        await async_wait_until(probing.is_set)
+        assert job.id in pods._attached_calls(world.state).values()
+        detach = asyncio.ensure_future(ha.detach(world.state, job, clean=True))
+        # The detach waits on the host's detach lock the preflight holds: nothing is marked.
+        await until_parked(ha._detach_lock(world.state, job.id))
+        assert not detach.done() and not store.get(job.id).removal_requested_at
+        release.set()
+        await check
+        return (await detach)[1]
+
+    info = _run(both())
+    assert seen == ["probe", "probe done", "clean"] and info["cleaned"] is True
 
 
 # ── a host that cannot run pods ──
@@ -736,7 +960,7 @@ def test_removing_an_attached_host_answers_what_stays_on_it(world, monkeypatch) 
 def test_a_host_never_reached_says_nothing_is_left(world, monkeypatch) -> None:
     monkeypatch.setenv("FAKE_SSH_FAIL", "ssh: connect to host box port 22: Connection timed out")
     job = _attach(world)
-    preflight = _run(ha.preflight(job))
+    preflight = _run(ha.preflight(world.state, job))
     assert preflight["reached"] is False
     fresh = _run(ha.update_facts(world.state, job.id, ha.preflight_facts(preflight)))
     _updated, info = _run(ha.detach(world.state, fresh))
@@ -745,12 +969,12 @@ def test_a_host_never_reached_says_nothing_is_left(world, monkeypatch) -> None:
 
 def test_a_host_a_preflight_reached_still_names_the_folder(world, monkeypatch) -> None:
     job = _attach(world)
-    preflight = _run(ha.preflight(job))
+    preflight = _run(ha.preflight(world.state, job))
     assert preflight["reached"] is True
     _run(ha.update_facts(world.state, job.id, ha.preflight_facts(preflight)))
     # A later check that cannot connect does not forget the folder is there.
     monkeypatch.setenv("FAKE_SSH_FAIL", "ssh: connect to host box port 22: Connection timed out")
-    later = _run(ha.preflight(job))
+    later = _run(ha.preflight(world.state, job))
     fresh = _run(ha.update_facts(world.state, job.id, ha.preflight_facts(later)))
     assert ha.folder_made(fresh)
     _updated, info = _run(ha.detach(world.state, fresh))

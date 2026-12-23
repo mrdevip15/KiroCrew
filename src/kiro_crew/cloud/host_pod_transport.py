@@ -172,24 +172,34 @@ def free_loopback_port() -> int:
     raise TransportFailed("no free loopback port")
 
 
+#: Ports :func:`open_forward` tries when a lane reports its port taken.
+PORT_TRIES = 3
+
+
 def open_forward(transport: PodTransport, remote_port: int) -> tuple[PodForward, int]:
     """Open a forward from a free ``127.0.0.1`` port to *remote_port* on the host.
 
     Returns ``(forward, local_port)`` once the lane says the port is its own and the forward
     is alive. The caller closes it with :func:`close_forward`.
     """
-    local_port = free_loopback_port()
-    try:
-        forward = bounded(
-            lambda: transport.forward(
-                remote_port, local_port=local_port, ready_secs=FORWARD_READY_SECS
-            ),
-            FORWARD_READY_SECS + FORWARD_GRACE_SECS,
-            "open the port forward",
-            late=close_forward,
-        )
-    except PodTransportError as exc:
-        raise TransportFailed(str(exc) or "the port forward did not open") from None
+    for attempt in range(1, PORT_TRIES + 1):
+        local_port = free_loopback_port()
+        try:
+            forward = bounded(
+                lambda: transport.forward(
+                    remote_port, local_port=local_port, ready_secs=FORWARD_READY_SECS
+                ),
+                FORWARD_READY_SECS + FORWARD_GRACE_SECS,
+                "open the port forward",
+                late=close_forward,
+            )
+            break
+        except PodTransportError as exc:
+            # Another process took the port between the pick and the lane's bind: a lane
+            # says so (``port_taken``), and a fresh port is tried.
+            if str(exc).startswith("port_taken") and attempt < PORT_TRIES:
+                continue
+            raise TransportFailed(str(exc) or "the port forward did not open") from None
     if forward.local_port != local_port or not forward.alive():
         close_forward(forward)
         raise TransportFailed("the port forward did not open")

@@ -675,6 +675,26 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "list_owner_bot_mcp_servers": Operation(
+        "listOwnerBotMcpServers",
+        "get_v1_crew_owner_bots_slug_mcp_servers",
+        "GET",
+        "/v1/crew/owner/bots/{slug}/mcp-servers",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
+    "get_owner_bot_mcp_server": Operation(
+        "getOwnerBotMcpServer",
+        "get_v1_crew_owner_bots_slug_mcp_servers_server",
+        "GET",
+        "/v1/crew/owner/bots/{slug}/mcp-servers/{server}",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
     "list_owner_cards": Operation(
         "listOwnerCards",
         "get_v1_crew_owner_cards",
@@ -3220,6 +3240,61 @@ def update_owner_bot_goal(
             500: m.Error,
             503: m.Error,
         },
+    )
+    return result
+
+
+def list_owner_bot_mcp_servers(
+    t: Transport,
+    slug: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    member: str | None = None,
+) -> m.OwnerBotMcpServerList:
+    """A Bot's own MCP servers (Owner view)
+
+    Proposed amendment, 2026-12-23. The MCP servers in the Bot's own agent file, with the file's revision and each server's status. They reach the Bot's worker sessions, its scheduled jobs and the agents it spawns, not the Bot's own chat, nor a POST /v1/responses turn that names the Bot: that turn runs in the Bot's chat session. The servers every worker has are not listed. No environment variable's or header's value is in an answer: each name says whether it is set and where it is kept. A credential recognized in the command, an argument or the URL is shown as [REDACTED], but one in a plain argument cannot be recognized, so a secret belongs in env or headers. 409 bot_file_required when the Bot shares an agent template and has no agent file of its own. 409 invalid_spec when that file is not a valid agent, the safe read refuses it (a link, a hard link, over the size limit), or a server's autoApprove in it is not a list of tool names. 503 capabilities_unavailable when the disk fails the read. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    """
+    result: m.OwnerBotMcpServerList = t.call(
+        "GET",
+        "/v1/crew/owner/bots/{slug}/mcp-servers",
+        path_params={"slug": slug},
+        query={"member": member},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.OwnerBotMcpServerList},
+        errors={401: m.Error, 403: m.Error, 404: m.Error, 409: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+def get_owner_bot_mcp_server(
+    t: Transport,
+    slug: str,
+    server: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    member: str | None = None,
+) -> m.OwnerBotMcpServer:
+    """One of a Bot's MCP servers (Owner view)
+
+    Proposed amendment, 2026-12-23. One row of GET /v1/crew/owner/bots/{slug}/mcp-servers. 404 not_found when the Bot's file adds no server of that name. 409 bot_file_required when the Bot shares an agent template and has no agent file of its own. 409 invalid_spec when that file is not a valid agent, the safe read refuses it (a link, a hard link, over the size limit), or a server's autoApprove in it is not a list of tool names. 503 capabilities_unavailable when the disk fails the read. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    """
+    result: m.OwnerBotMcpServer = t.call(
+        "GET",
+        "/v1/crew/owner/bots/{slug}/mcp-servers/{server}",
+        path_params={"slug": slug, "server": server},
+        query={"member": member},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.OwnerBotMcpServer},
+        errors={401: m.Error, 403: m.Error, 404: m.Error, 409: m.Error, 500: m.Error, 503: m.Error},
     )
     return result
 

@@ -2393,6 +2393,10 @@
               "mid_turn_question": {
                 "type": "boolean"
               },
+              "owner_bot_mcp_servers": {
+                "description": "Proposed amendment, 2026-12-23: whether /v1/crew/owner/bots/{slug}/mcp-servers is served. False to an app credential: only the machine owner may call it.",
+                "type": "boolean"
+              },
               "tool_call_details": {
                 "description": "Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an OwnerApproval) and the chat stream's Response its `crew.stop_reason`. False to an app credential: only the machine owner's routes give them.",
                 "type": "boolean"
@@ -6568,6 +6572,136 @@
         ],
         "type": "object"
       },
+      "OwnerBotMcpServer": {
+        "properties": {
+          "args": {
+            "description": "Only on a command server.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "command": {
+            "description": "Only on a command server.",
+            "type": "string"
+          },
+          "env": {
+            "additionalProperties": {
+              "properties": {
+                "set": {
+                  "description": "Whether it has a value that is not empty.",
+                  "type": "boolean"
+                },
+                "stored_in": {
+                  "description": "Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source.",
+                  "enum": [
+                    "agent_file",
+                    "app_registration",
+                    "vault"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "set",
+                "stored_in"
+              ],
+              "type": "object"
+            },
+            "description": "Only on a command server.",
+            "type": "object"
+          },
+          "headers": {
+            "additionalProperties": {
+              "properties": {
+                "set": {
+                  "description": "Whether it has a value that is not empty.",
+                  "type": "boolean"
+                },
+                "stored_in": {
+                  "description": "Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source.",
+                  "enum": [
+                    "agent_file",
+                    "app_registration",
+                    "vault"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "set",
+                "stored_in"
+              ],
+              "type": "object"
+            },
+            "description": "Only on a URL server.",
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "object": {
+            "const": "crew.bot_mcp_server"
+          },
+          "revision": {
+            "description": "The agent file's revision; a write sends it back.",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OwnerBotMcpServerStatus"
+          },
+          "url": {
+            "description": "Only on a URL server.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "object",
+          "name",
+          "revision",
+          "status"
+        ],
+        "type": "object"
+      },
+      "OwnerBotMcpServerList": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/OwnerBotMcpServer"
+            },
+            "type": "array"
+          },
+          "object": {
+            "const": "list"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "object",
+          "revision",
+          "data"
+        ],
+        "type": "object"
+      },
+      "OwnerBotMcpServerStatus": {
+        "description": "What is known about the server. No route tries it, so nothing here says that it works or why it does not start.",
+        "properties": {
+          "state": {
+            "description": "Open enum: values will be added, and a client must treat one it does not know as not known. disabled: the Bot's file turns the server off. not_checked: nothing has checked the server; it does not mean the server works.",
+            "examples": [
+              "not_checked",
+              "disabled"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
       "OwnerBotRegister": {
         "additionalProperties": false,
         "description": "The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists.",
@@ -7821,7 +7955,7 @@
     }
   },
   "info": {
-    "description": "The 95 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 97 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -15834,6 +15968,189 @@
         "x-crew-status": "available",
         "x-crew-tier": "owner",
         "x-crew-wraps": "PUT /api/members/{slug}/goals/long-term"
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/mcp-servers": {
+      "get": {
+        "description": "Proposed amendment, 2026-12-23. The MCP servers in the Bot's own agent file, with the file's revision and each server's status. They reach the Bot's worker sessions, its scheduled jobs and the agents it spawns, not the Bot's own chat, nor a POST /v1/responses turn that names the Bot: that turn runs in the Bot's chat session. The servers every worker has are not listed. No environment variable's or header's value is in an answer: each name says whether it is set and where it is kept. A credential recognized in the command, an argument or the URL is shown as [REDACTED], but one in a plain argument cannot be recognized, so a secret belongs in env or headers. 409 bot_file_required when the Bot shares an agent template and has no agent file of its own. 409 invalid_spec when that file is not a valid agent, the safe read refuses it (a link, a hard link, over the size limit), or a server's autoApprove in it is not a list of tool names. 503 capabilities_unavailable when the disk fails the read. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.",
+        "operationId": "listOwnerBotMcpServers",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).",
+            "in": "query",
+            "name": "member",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotMcpServerList"
+                }
+              }
+            },
+            "description": "The servers the Bot's file adds",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "A Bot's own MCP servers (Owner view)",
+        "tags": [
+          "bots"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:manage",
+        "x-crew-spec-operation-id": "get_v1_crew_owner_bots_slug_mcp_servers",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/agents/{name}/capabilities"
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/mcp-servers/{server}": {
+      "get": {
+        "description": "Proposed amendment, 2026-12-23. One row of GET /v1/crew/owner/bots/{slug}/mcp-servers. 404 not_found when the Bot's file adds no server of that name. 409 bot_file_required when the Bot shares an agent template and has no agent file of its own. 409 invalid_spec when that file is not a valid agent, the safe read refuses it (a link, a hard link, over the size limit), or a server's autoApprove in it is not a list of tool names. 503 capabilities_unavailable when the disk fails the read. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.",
+        "operationId": "getOwnerBotMcpServer",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers.",
+            "in": "path",
+            "name": "server",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).",
+            "in": "query",
+            "name": "member",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotMcpServer"
+                }
+              }
+            },
+            "description": "The server",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "One of a Bot's MCP servers (Owner view)",
+        "tags": [
+          "bots"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:manage",
+        "x-crew-spec-operation-id": "get_v1_crew_owner_bots_slug_mcp_servers_server",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/agents/{name}/capabilities"
       }
     },
     "/v1/crew/owner/cards": {

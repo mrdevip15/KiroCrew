@@ -93,16 +93,30 @@ def _revision(spec: Any) -> str:
     return _digest(spec)
 
 
-def _load_spec(member: str) -> tuple[Any, dict]:
-    """Read the owned mate spec; refuse a path that escapes the mate dir."""
-    from kiro_crew.agent import _read_spec_capped, _spec_path_is_safe
+def _load_spec(member: str, *, unread: list[Path] | None = None) -> tuple[Any, dict]:
+    """Read the owned mate spec; refuse a path that escapes the mate dir.
+
+    *unread*, when given, gets the path when the refusal came from a disk that
+    failed the read rather than from a file that was refused.
+    """
+    from kiro_crew.agent import _read_spec_capped, _spec_path_is_safe, _spec_path_shape_refusal
     from kiro_crew.agent_capabilities import CapabilityError
 
     root = mate_agents_dir()
     path = mate_config_path(member)
-    if not _spec_path_is_safe(path, root):
-        raise CapabilityError("invalid_spec")
-    spec = _read_spec_capped(path)
+    if unread is None:
+        if not _spec_path_is_safe(path, root):
+            raise CapabilityError("invalid_spec")
+        spec = _read_spec_capped(path)
+    else:
+        try:
+            refusal = _spec_path_shape_refusal(path, root)
+        except OSError:
+            unread.append(path)
+            raise CapabilityError("invalid_spec") from None
+        if refusal is not None:
+            raise CapabilityError("invalid_spec")
+        spec = _read_spec_capped(path, unread=unread)
     if not isinstance(spec, dict):
         raise CapabilityError("invalid_spec")
     if "systemPrompt" in spec:

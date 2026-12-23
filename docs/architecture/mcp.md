@@ -1907,6 +1907,31 @@ own spec. One record keyed by template name.
   below (`live_sessions_apply_mcp_live`); a session that cannot apply it live picks it
   up on the next session.
 
+### A Bot's servers over the Crew API
+
+`/v1/crew/owner/bots/{slug}/mcp-servers` (`dashboard/crew_api_owner_bot_mcp.py`) lets the
+machine owner list and read the servers of a Bot's own agent file
+(`mates/agents/<id>.json`) with no dashboard. It reads through the service behind the
+Bot's Capabilities page and writes nothing.
+
+- **Who gets the server.** The Bot's worker sessions (`kirocrew-mate-worker`). The Bot's
+  own chat runs `kirocrew-mate-conductor` and does not get it, and neither does a
+  `POST /v1/responses` turn that names the Bot.
+- **Values.** A read never gives back the value of an environment variable or a header,
+  only whether it is set and where it is kept (`stored_in`): in the vault (`vault`), in
+  the Bot's file (`agent_file`), or, for a server an enabled app brought, in the app's
+  registration (`app_registration`), since the worker starts that server as the app
+  registers it and editing the file would not change the value. A client treats a value
+  it does not know as an unknown source.
+- **A bad file.** A server whose `autoApprove` is not a list of tool names makes the file
+  409 `invalid_spec`, never a list of single letters. So does a file the safe read
+  refuses (a link, a hard link, a file over the size limit) or one that is not
+  an agent. A disk that fails the read (no permission, an I/O error, the file gone
+  mid-read) is 503 `capabilities_unavailable`. The answer comes from that one read:
+  nothing opens the file again to guess why.
+- **Status.** `disabled`, or `not_checked`: no route tries a server, so an answer never
+  says that one works, nor why one does not start.
+
 ### Live reconcile: when no restart is needed at all
 
 kiro-cli 2.10.0+ watches `~/.kiro/agents` and `mcp.json` and reconciles a

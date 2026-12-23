@@ -1266,6 +1266,10 @@ components:
               type: boolean
               description: 'Amendment, 2026-12-23, proposed: whether PATCH /v1/crew/chats/{chat_id} can be used.
                 False to an app credential: only the machine owner changes a chat.'
+            owner_bot_mcp_servers:
+              type: boolean
+              description: 'Proposed amendment, 2026-12-23: whether /v1/crew/owner/bots/{slug}/mcp-servers is
+                served. False to an app credential: only the machine owner may call it.'
         agents:
           type: object
           additionalProperties:

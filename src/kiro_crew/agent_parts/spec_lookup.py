@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import stat
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.agent import (
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     )
 
 
-def _read_spec_capped(path: Path) -> dict | None:
+def _read_spec_capped(path: Path, *, unread: list[Path] | None = None) -> dict | None:
     """Parse an agent spec through the hardened, SIZE-CAPPED read gate.
 
     ``agent_discovery._read_agent_spec`` is what that module documents as the one
@@ -44,9 +44,12 @@ def _read_spec_capped(path: Path) -> dict | None:
     non-UTF-8 bytes, AppleDouble sidecars and JSON that is not an object.
 
     A thin wrapper rather than a direct call at each site, so the reason the
-    capped reader is used lives in one place.
+    capped reader is used lives in one place. *unread* is the reader's: it gets
+    *path* when the disk failed the read.
     """
-    return _read_agent_spec(path, operation="agent_spec_lookup", source="unknown")
+    # Passed only when asked for: tests stand in for the reader with the plain call shape.
+    extra: dict[str, Any] = {} if unread is None else {"unread": unread}
+    return _read_agent_spec(path, operation="agent_spec_lookup", source="unknown", **extra)
 
 
 def _scanned_name(path: Path) -> tuple[str | None] | None:

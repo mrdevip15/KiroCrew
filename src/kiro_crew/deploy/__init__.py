@@ -7,9 +7,12 @@ at ``/artifacts/deploy`` in the main dashboard.
 from __future__ import annotations
 
 import logging
+import os
+import secrets
 import shutil
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.config.paths import config_dir
 from kiro_crew.platform_compat import (
     ensure_owner_rwx_dirs,
@@ -24,6 +27,72 @@ _SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 
 
 _MANAGED_MARKER = ".kirocrew-managed"
+
+
+def _publish_copy(packaged: Path, copy: Path, *, keep_old: bool) -> None:
+    """Replace the managed copy at *copy* with *packaged*, by folder renames.
+
+    *keep_old* lets a refused refresh go on with the old copy, for a gateway start; a
+    restore the user asked for raises instead.
+
+    Windows only. It refuses to rename a folder while a file inside is held open, and a
+    refused rename changes nothing. A stop at any point leaves the old copy, the new one
+    or nothing at *copy*, never a partial folder.
+    """
+    # Lazy for the same import budget as ``read_uninstalled`` below.
+    from kiro_crew.atomic_write import rename_with_retry
+
+    # Siblings share the volume and permissions of *copy*, also when ``skills`` is a link.
+    # Skill discovery skips dot folders. No packaged skill has a shorter name than these.
+    while True:
+        token = secrets.token_hex(2)
+        new, old = copy.with_name(f".new-{token}"), copy.with_name(f".old-{token}")
+        if not (os.path.lexists(new) or os.path.lexists(old)):
+            break
+    new.mkdir()  # refuses a taken name, so only our own folder is removed below
+    published = False
+    try:
+        shutil.copytree(packaged, new, dirs_exist_ok=True)
+        ensure_owner_rwx_dirs(new)
+        (new / _MANAGED_MARKER).write_text("")
+        try:
+            rename_with_retry(copy, old)
+            try:
+                # Read where it moved to: another folder can take the name during the retry.
+                # ``exists()`` can read a failed lookup as "not ours"; any other error raises.
+                try:
+                    os.stat(old / _MANAGED_MARKER)
+                    ours = True
+                except FileNotFoundError:
+                    ours = False
+                if ours:
+                    rename_with_retry(new, copy)
+                    published = True
+            finally:
+                if not published:
+                    try:
+                        rename_with_retry(old, copy)
+                    except OSError as exc:
+                        raise OSError(f"could not move {old} back to {copy}: {exc}") from exc
+        except PermissionError as exc:
+            if not (keep_old and (copy / "SKILL.md").is_file()):
+                raise
+            logger.warning(
+                "Did not refresh deploy skill %s; the installed copy at %s stays in use. "
+                "Windows refused to move a folder: a program holds a file in it open, or "
+                "this account may not change it. Each start tries again (%s)",
+                copy.name,
+                copy,
+                exc,
+            )
+        else:
+            if not ours:
+                logger.warning("Skipping deploy skill %s: user-placed at %s", copy.name, copy)
+            else:
+                rmtree_force(old)  # logs what it cannot remove
+    finally:
+        if not published and os.path.lexists(new):
+            rmtree_force(new)
 
 
 def _register_core_skills(only: str | None = None) -> None:
@@ -60,6 +129,7 @@ def _register_core_skills(only: str | None = None) -> None:
         if skill_dir.name in uninstalled:
             continue
         link = target / skill_dir.name
+        installed = False
 
         # Migration: if an existing entry is a LINK (from older versions, or
         # an app whose skill shares this name -- apps/bridges_skills.py publishes
@@ -85,18 +155,28 @@ def _register_core_skills(only: str | None = None) -> None:
                     link,
                 )
                 continue
+            installed = True
             # A managed copy made from a read-only source carries read-only
             # FILES (copytree preserves file modes), which plain rmtree
             # refuses on Windows -- and this runs at startup, so that refusal
             # aborts the gateway. rmtree_force clears the read-only bit and
             # retries; a tree that still survives is a genuinely failed
             # install and keeps the fail-loud contract below.
-            if not rmtree_force(link):
+            # On Windows a held file would stop that removal part way, with the
+            # marker already gone, so there _publish_copy replaces the copy.
+            if not platform_compat.IS_WINDOWS and not rmtree_force(link):
                 raise OSError(f"could not remove managed deploy-skill copy {link}")
 
         # Always copy (not symlink) so realpath stays within skill root.
+        made = None
         try:
-            shutil.copytree(skill_dir, link)
+            if platform_compat.IS_WINDOWS:
+                if installed:
+                    _publish_copy(skill_dir, link, keep_old=only is None)
+                    continue
+                link.mkdir()  # refuses a taken name, so only our own folder is removed below
+                made = link.stat()
+            shutil.copytree(skill_dir, link, dirs_exist_ok=made is not None)
             # copytree preserves source modes verbatim, so a read-only
             # install source (0o555 -- a Nix store path, a read-only mount)
             # yields a copy whose directories reject the marker write below,
@@ -109,4 +189,8 @@ def _register_core_skills(only: str | None = None) -> None:
             logger.debug("Copied deploy skill %s", skill_dir.name)
         except OSError:
             logger.error("Failed to install deploy skill %s", skill_dir.name)
+            # A partial copy has no marker, so later starts would skip it as user-placed.
+            # Only our own folder goes: another one can have taken its place meanwhile.
+            if made and link.exists() and os.path.samestat(made, link.stat()):
+                rmtree_force(link)  # logs what it cannot remove
             raise

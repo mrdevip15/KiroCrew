@@ -8577,6 +8577,28 @@ record before the delete wrote it can reinstall that one skill; the record still
 the name, so later starts leave the reinstalled copy untouched (no update, no
 removal) and deleting it again removes it for good.
 
+**A held file never costs a deploy skill its managed marker.** Each gateway start replaces
+every copy that carries `.kirocrew-managed`. Windows refuses to delete a file another process
+holds open, which would stop the removal part way. So on Windows `_register_core_skills`
+builds the complete new copy, marker included, in an unused `.new-<4 hex>` folder beside the
+installed one, renames the installed copy to `.old-<4 hex>`, renames the new one to the live
+name, and only then deletes the old one. A folder that moved without the marker is not ours:
+it is put back and skipped as user-placed. The renames go through `rename_with_retry`, which
+waits out a brief hold (about half a second). Windows refuses to rename a folder while a file
+inside is held, and a refused rename changes nothing: with the old copy in place the start
+logs a warning and goes on, and each later start tries again. A denied rename reads the same
+way and lasts until someone fixes the permission. The start still raises when the installed
+copy has no `SKILL.md`, and for any other error, naming the `.old-*` folder when it cannot be
+put back.
+A refresh killed at any point leaves the old copy, the new one or nothing at the live name, and
+the next start installs or refreshes it. With nothing at the live name, a start on Windows makes
+the folder and copies straight into it. If that copy fails, the start removes the folder again
+and raises, so the next start installs the skill; only a kill during that copy, or a removal that
+fails too, leaves a partial, unmarked folder. A start removes only the folders it made or moved, so
+a dot folder left by a killed start or a failed removal stays until someone deletes it. Skill
+discovery skips dot folders; the crew packaging plan walks them, and lists a leftover that has
+a `SKILL.md` as one more excluded candidate.
+
 **The Context-budget switch survives updates.** `inject_on_trigger: false` is the
 one user-mutable setting on a built-in skill, written into the installed
 `SKILL.md` by `set_inject_on_trigger`. A packaged `SKILL.md` never carries it, so

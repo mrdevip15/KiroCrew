@@ -29,6 +29,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT
+from kiro_crew.discord.client import DISCORD_MAX_TEXT
 from kiro_crew.discord.renderer import _STYLE_DANGER, _STYLE_SUCCESS, DiscordApprovalDecider
 from kiro_crew.discord.transport_dispatch_origin import _CHANNEL, _CHAT_TYPE_THREAD
 from kiro_crew.messaging.display_safety import redact_for_display
@@ -45,8 +46,35 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.discord.transport_dispatch")
 
 
+#: The question line above an owner action's line.
+OWNER_HEADER = "Your yes is asked:"
+
+
+async def deliver_owner_question(
+    self: DiscordDispatcher, request_id: str, text: str, session_key: str
+) -> bool | str | None:
+    """Ask the conversation's owner core's line *text* for an owner action.
+
+    The spawn prompt's Approve and Deny buttons (:func:`deliver_spawn_approval`).
+    ``True`` for approve, ``False`` for deny, ``OWNER_NO_PRESS`` for an
+    unpressed wait, ``None`` when it
+    could not be shown here.
+    """
+    answer = await deliver_spawn_approval(
+        self, f"owner:{request_id}", text, session_key, header=OWNER_HEADER
+    )
+    from kiro_crew.messaging.spawn_approval_delivery import owner_answer_of
+
+    return owner_answer_of(answer)
+
+
 async def deliver_spawn_approval(
-    self: DiscordDispatcher, request_id: str, description: str, parent_session_key: str
+    self: DiscordDispatcher,
+    request_id: str,
+    description: str,
+    parent_session_key: str,
+    *,
+    header: str = "",
 ) -> bool | HostSpawnDecision | None:
     """Post a spawn-approval prompt to the ORIGINATING Discord conversation.
 
@@ -161,6 +189,13 @@ async def deliver_spawn_approval(
         " ".join((description or "spawn_run").split()).replace("`", "'"),
         lambda s: redact_credentials(redact_exfiltration_urls(s)[0])[0],
     )
+    prompt = f"🔐 {header or prompt_heading(description)}\n```\n{detail}\n```"
+    if header and len(prompt) > DISCORD_MAX_TEXT:
+        # An owner question Discord would cut could hide a fact under live buttons, so
+        # it is not asked here: the carrier reports no surface rather than a partial yes.
+        DiscordApprovalDecider.retire(key)
+        logger.info("Discord: the owner question %s does not fit one message", rid)
+        return None
     if not self._spawn_prompt_destination_permitted(channel_id, thread_id, user_id):
         # Authorization for this destination was withdrawn between the turn that
         # asked for the spawn and this delivery. Retire the armed nonce and fall
@@ -173,11 +208,7 @@ async def deliver_spawn_approval(
         )
         return None
     try:
-        posted = await client.send_message(
-            channel_id,
-            f"🔐 {prompt_heading(description)}\n```\n{detail}\n```",
-            components=components,
-        )
+        posted = await client.send_message(channel_id, prompt, components=components)
     except Exception:
         # Could not surface it: retire the armed nonce and fall through so the
         # spawn can still be answered on Slack/dashboard rather than denied by a

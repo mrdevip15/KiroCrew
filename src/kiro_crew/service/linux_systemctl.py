@@ -674,24 +674,24 @@ def _exec_start_line(state: _UnitState) -> str | None:
     """
     if state.load != "loaded" or not state.ours:
         return None
-    from kiro_crew.platform.wheel_engine_layout import managed_venv_layout
+    from kiro_crew.service.common import service_venv_layout
 
     program = _loaded_program(state)
     if not program:
         return None
-    layout = managed_venv_layout()
+    layout = service_venv_layout()
     legacy = Path(os.path.realpath(layout.legacy))
     linked = Path(os.path.realpath(layout.stable_link))
     resolved = Path(os.path.realpath(program))
     if linked == legacy or not resolved.is_relative_to(legacy):
         return None
     stable = layout.stable_link / resolved.relative_to(legacy)
-    if not (layout.is_managed_tree(layout.stable_link) and stable.is_file()):
+    if not (layout.stable_link_is_ours() and stable.is_file()):
         return None
     # Pasted verbatim: shell-quoted for the command, systemd-quoted for the unit value.
     if state.scope == "system":
-        # Not `sudo`: a root HOME resolves another data home, and the re-render
-        # then names the versioned tree rather than the link.
+        # Not `sudo`: it drops an operator's KIROCREW_HOME and KIROCREW_VENV, and
+        # the re-render would then not know the install's layout.
         pasted = shlex.quote(str(stable))
         remedy = f"run `{pasted} service install`, which asks for sudo itself"
     else:

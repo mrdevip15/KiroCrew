@@ -279,21 +279,26 @@ def _unit_program(bin_path: str, uid: int | None) -> str:
     a symlink to a tree of the layout that holds the launcher, and when the
     userns profile will be attached but cannot follow the link
     (:func:`apparmor.service_attachment` keeps the exact path): the program the
-    unit starts and the profile's attach point never part. *uid* is the service
+    unit starts and the profile's attach point never part. Under ``sudo -H`` it is
+    also kept on a host that needs no profile when the launcher behind the link is
+    refused (:func:`kiro_crew.service.common.profile_follows_link`). *uid* is the service
     account's; without it no profile is attached (``install_apparmor_profile``).
     """
-    from kiro_crew.platform import wheel_engine
     from kiro_crew.service import apparmor
+    from kiro_crew.service.common import (
+        _service_account_layout,
+        profile_follows_link,
+        service_venv_layout,
+    )
 
     if os.environ.get("KIROCREW_SERVICE_BIN", "").strip():
         return bin_path
-    layout = wheel_engine.managed_venv_layout()
+    layout = service_venv_layout()
     through = layout.stable_link / "bin" / "kirocrew"
     try:
         if (
             os.path.realpath(bin_path) != os.path.realpath(layout.legacy / "bin" / "kirocrew")
-            or not layout.stable_link.is_symlink()
-            or not layout.is_managed_tree(layout.stable_link)
+            or not layout.stable_link_is_ours()
             or not through.is_file()
         ):
             return bin_path
@@ -303,6 +308,8 @@ def _unit_program(bin_path: str, uid: int | None) -> str:
         resolved, _problem = apparmor.validate_exec_path(bin_path, expected_uid=uid)
         if resolved is not None and apparmor.service_attachment(resolved, uid) == str(resolved):
             return bin_path
+    elif not profile_follows_link(str(through), bin_path, _service_account_layout()):
+        return bin_path
     return str(through)
 
 

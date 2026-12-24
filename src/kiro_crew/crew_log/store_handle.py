@@ -93,6 +93,7 @@ from kiro_crew.crew_log.store_segment_writes import (
     _append_line,
     _append_lines,
     _publish_segment,
+    _rollback_pending,
     _settle_residue,
     _truncate,
 )
@@ -1168,7 +1169,12 @@ class CrewLog:
         if not lock.parent.is_dir():
             return [], None
         with _open_lock(lock):
-            paths = [p for p in segment_paths(self._kind, self._id) if _has_content(p)]
+            # A rolled segment whose failed publish awaits its removal is not history yet.
+            paths = [
+                p
+                for p in segment_paths(self._kind, self._id)
+                if _has_content(p) and not _rollback_pending(p)
+            ]
             while paths:
                 try:
                     return paths, paths[-1].stat().st_size

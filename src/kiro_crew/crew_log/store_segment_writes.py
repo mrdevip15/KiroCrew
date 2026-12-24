@@ -186,6 +186,13 @@ def _settle_residue(path: Path) -> bool:
     return removed
 
 
+def _rollback_pending(path: Path) -> bool:
+    """Whether *path* is a rolled segment whose failed publish is still waiting to be removed."""
+    with _RESIDUE_LOCK:
+        residue = _RESIDUE.get(path)
+    return residue is not None and residue[0] < 0
+
+
 def _sync_residue_unlink(path: Path) -> None:
     try:
         fsync_dir(path.parent)

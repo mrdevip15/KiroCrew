@@ -180,6 +180,14 @@ def test_repair_settles_residue_and_closes_on_newest(monkeypatch):
     ]
 
 
+def test_reads_skip_a_segment_whose_rollback_is_pending(monkeypatch):
+    handle = _full(monkeypatch)
+    target = handle.path.with_name("log.2.jsonl")
+    _leave_failed_roll(handle, target, monkeypatch)
+    assert [e.seq for e in handle.iter_from(1)] == [1]
+    assert handle.get(2) is None
+
+
 def test_directory_sync_failure_removes_segment_before_retry(monkeypatch):
     handle = _full(monkeypatch)
     calls = iter([True, False])

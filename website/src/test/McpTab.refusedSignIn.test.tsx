@@ -10,7 +10,7 @@
  *   here, says in words how to sign in.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import type { McpServer } from '../types'
@@ -23,6 +23,7 @@ const mockApi = vi.hoisted(() => ({
   mcpGlobalScopes: vi.fn(),
   mcpResetProbeFailures: vi.fn(),
   kirocrewConfig: vi.fn(),
+  connectionsMintServer: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mockApi }))
 vi.mock('../providers', () => ({
@@ -65,6 +66,7 @@ const rowFor = (name: string) => {
 const HINT_ID = 'mcp-signed-in-no-row-sign-in'
 
 beforeEach(() => {
+  localStorage.clear() // the table saves its sort
   Object.values(mockApi).forEach(m => m.mockReset())
   mockApi.mcpGlobalScopes.mockResolvedValue({ scopes: [] })
   mockApi.kirocrewConfig.mockResolvedValue({ agent: { acp_backend: 'kas' } })
@@ -76,8 +78,67 @@ describe('McpTab row of a server with a saved sign-in', () => {
     renderTab()
     await waitFor(() => expect(rowFor('notes-internal')).toBeTruthy())
     const row = within(rowFor('notes-internal'))
-    expect(row.getByRole('button', { name: 'Sign in again' })).toBeEnabled()
+    expect(await row.findByRole('button', { name: 'Sign in again' })).toBeEnabled()
     expect(row.queryByTestId(HINT_ID)).toBeNull()
+  })
+
+  it.each([
+    ['a held grant', true, 'Sign in again'],
+    ['no grant', false, 'Sign in'],
+  ])('shows a failed sign-in on the full-width line and keeps Try again in the row (%s)', async (_case, authGrantPresent, label) => {
+    mockApi.mcpServers.mockResolvedValue([heldGrant('notes-internal', { ownerSignIn: true, authGrantPresent })])
+    mockApi.connectionsMintServer.mockRejectedValueOnce(new Error('boom')).mockReturnValue(new Promise(() => {}))
+    renderTab()
+    fireEvent.click(await screen.findByRole('button', { name: label }))
+
+    const line = screen.getByTestId('mcp-row-errors')
+    expect(await within(line).findByRole('alert')).toHaveTextContent(/Could not start the sign-in/)
+    expect(within(line).getByRole('button', { name: 'Ask the agent' })).toBeInTheDocument()
+    expect(line.closest('td')).toHaveAttribute('colspan', '6')
+
+    // The control kept its state: it retries from the row, and the error goes.
+    const serverRow = screen.getByText('notes-internal', { selector: 'code' }).closest('tr')!
+    fireEvent.click(within(serverRow).getByRole('button', { name: 'Try again' }))
+    expect(mockApi.connectionsMintServer).toHaveBeenCalledTimes(2)
+    expect(line.querySelector('[data-error-slot]')).toBeEmptyDOMElement()
+  })
+
+  it('keeps a failed sign-in under its own server when another server\'s name ends in -sign-in-error', async () => {
+    mockApi.mcpServers.mockResolvedValue([
+      heldGrant('docs', { ownerSignIn: true, authGrantPresent: false }),
+      heldGrant('docs-sign-in-error', { status: 'ok', authChallenge: false, tools: ['search'] }),
+    ])
+    mockApi.connectionsMintServer.mockRejectedValue(new Error('boom'))
+    renderTab()
+    // Put the other server's open tool list above `docs`, then mount `docs` again.
+    fireEvent.click(await screen.findByRole('button', { name: /^Name/ }))
+    const filter = screen.getByPlaceholderText('Filter servers or tools…')
+    fireEvent.change(filter, { target: { value: 'docs-sign-in-error' } })
+    fireEvent.click(screen.getByRole('button', { name: /1 tool/ }))
+    expect(screen.getByTestId('mcp-tools-panel')).toBeInTheDocument()
+    fireEvent.change(filter, { target: { value: '' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }))
+
+    const error = await screen.findByText(/Could not start the sign-in/)
+    const docs = screen.getByText('docs', { selector: 'code' }).closest('tbody')!
+    expect(screen.getByTestId('mcp-tools-panel').compareDocumentPosition(docs)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(docs).toContainElement(error)
+  })
+
+  it('gives a failed OAuth server one sign-in control, on the full-width line with its failure', async () => {
+    mockApi.mcpServers.mockResolvedValue([
+      heldGrant('notes-internal', { ownerSignIn: true, status: 'error', error: 'HTTP 401', authGrantPresent: false }),
+    ])
+    mockApi.connectionsMintServer.mockRejectedValue(new Error('boom'))
+    renderTab()
+    const line = within(await screen.findByTestId('mcp-row-errors'))
+    // The button also waits for the config query, which the row does not.
+    const signIn = await line.findByRole('button', { name: 'Sign in again' })
+    expect(screen.getAllByRole('button', { name: /^Sign in/ })).toEqual([signIn])
+
+    fireEvent.click(signIn)
+    expect(await line.findByText(/Could not start the sign-in/)).toBeInTheDocument()
+    expect(line.getByTestId('mcp-probe-error')).toHaveTextContent('HTTP 401')
   })
 
   it('says how to sign in on a server this page cannot sign in to', async () => {
@@ -85,8 +146,8 @@ describe('McpTab row of a server with a saved sign-in', () => {
     renderTab()
     await waitFor(() => expect(rowFor('notes-internal')).toBeTruthy())
     const row = within(rowFor('notes-internal'))
+    const hint = await row.findByTestId(HINT_ID)
     expect(row.queryByRole('button', { name: 'Sign in again' })).toBeNull()
-    const hint = row.getByTestId(HINT_ID)
     // The probe carries no token, so a working server shows no tools here too:
     // the line opens with Signed in, and the chat sign-in is the step after a
     // failed tool call, never a reinstall.

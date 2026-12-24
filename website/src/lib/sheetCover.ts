@@ -1,5 +1,5 @@
 /** Whether the bell sheet covers the chat transcript (its detail card; on a phone, the whole
- *  sheet), as the sheet's own `sheetCovers` reports it, for the read rule's uncover read. */
+ *  sheet), as the sheet's own `sheetCovers` reports it: the read rule counts it as a cover. */
 import { registerModuleStateReset } from './moduleStateReset'
 let covers = false
 const listeners = new Set<() => void>()

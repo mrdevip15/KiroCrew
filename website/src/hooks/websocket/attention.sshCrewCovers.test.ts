@@ -9,6 +9,7 @@ import { relayOpenStarted, relayPaneClosed, relayPaneOpened, setActiveId } from 
 import type { ChatSlot } from '../../types'
 import { _resetSlotReadRelayForTest, shownHere } from '../../lib/slotReadRelay'
 import { setSheetCoversTranscript } from '../../lib/sheetCover'
+import { markCrewWindowShown } from '../../pages/chat/crew-window/crewWindowStore'
 import { attachFocusRelay, attendArrival, isSlotOnScreen, recordShown } from './attention'
 import type { SocketConnection } from './connection'
 import { renderHookWithProviders } from '../../test/helpers'
@@ -50,7 +51,7 @@ describe('an SSH Crew covering the local Crew', () => {
     focus.mockRestore()
     _resetSlotReadRelayForTest()
     window.history.pushState({}, '', oldPath || '/')
-    for (const a of [setActiveId(null), relayPaneClosed('r1'), markSlotRead('slot-s'), markSlotRead('slot-r'), setActiveSlot(null), sseSlots([])]) store.dispatch(a)
+    for (const a of [setActiveId(null), relayOpenStarted(undefined), relayPaneClosed('r1'), markSlotRead('slot-s'), markSlotRead('slot-r'), setActiveSlot(null), sseSlots([])]) store.dispatch(a)
   })
 
   it.each([
@@ -74,14 +75,26 @@ describe('an SSH Crew covering the local Crew', () => {
     expect(store.getState().dashboard.unreadSlots).toContain('slot-s')
   })
 
-  it('window focus and a tab reveal under an SSH Crew relay no read of the local chat', () => {
-    ssh()
-    act(() => { window.dispatchEvent(new Event('focus')) })
-    hidden.mockReturnValue(true)
-    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-    hidden.mockReturnValue(false)
-    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-    expect(reads('slot-s')).toHaveLength(0)
+  it.each([
+    ['an SSH Crew', (on: boolean) => { store.dispatch(setActiveId(on ? 'ssh-1' : null)) }],
+    ["the bell's detail card, Local in front", (on: boolean) => setSheetCoversTranscript(on)],
+    ['a crew window, Local in front', (() => { let unmark = () => {}; return (on: boolean) => { if (on) unmark = markCrewWindowShown(() => {}); else unmark() } })()],
+  ] as const)('under %s, focus, a reveal and a reply read nothing, and the cover going reads the chat once', async (_name, cover) => {
+    try {
+      act(() => { cover(true) }); sendIfOpen.mockClear()
+      act(() => { window.dispatchEvent(new Event('focus')) })
+      hidden.mockReturnValue(true)
+      act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+      hidden.mockReturnValue(false)
+      act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+      arrive('slot-s', '2026-12-17T10:04:00Z')
+      expect(store.getState().dashboard.unreadSlots).toContain('slot-s')
+      expect(reads('slot-s')).toHaveLength(0)
+      act(() => { cover(false) })
+      await Promise.resolve()
+      expect(reads('slot-s')).toHaveLength(1)
+      expect(store.getState().dashboard.unreadSlots).not.toContain('slot-s')
+    } finally { act(() => { cover(false) }) }
   })
 
   it('coming back to the local Crew reads the chat a reply badged under the SSH Crew, at its buffered last_ts', async () => {
@@ -101,6 +114,7 @@ describe('an SSH Crew covering the local Crew', () => {
     ['a modal dialog still open over the chat (one a Lightbox opens from)', () => {
       const d = document.body.appendChild(document.createElement('div')); d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); return () => d.remove()
     }],
+    ['a crew window (a peer session) drawn over the chat', () => markCrewWindowShown(() => {})],
     ['a session link onto a chat still loading, before its transcript', () => {
       store.dispatch(switchSlot.pending('req-1', 'slot-r'))
       return () => { const active = store.getState().chat.activeSlot; store.dispatch(switchSlot.rejected(new Error('offline'), 'req-1', 'slot-r')); expect(active).toBe('slot-r') }
@@ -116,14 +130,41 @@ describe('an SSH Crew covering the local Crew', () => {
     } finally { if (typeof settle === 'function') settle() }
   })
 
+  it.each([
+    ['a modal dialog', () => {
+      const d = document.body.appendChild(document.createElement('div')); d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); return () => d.remove()
+    }],
+    ['a crew window', () => markCrewWindowShown(() => {})],
+  ] as const)('a refocus after Local came forward under %s still reads nothing', async (_name, mount) => {
+    underSsh()
+    const unmount = mount()
+    try {
+      act(() => { store.dispatch(setActiveId(null)) })
+      await Promise.resolve()
+      act(() => { window.dispatchEvent(new Event('focus')) })
+      expect(reads('slot-s')).toHaveLength(0)
+    } finally { unmount() }
+  })
+
   it("Review on an approval banner reads the chat only once the bell's detail card stops covering it", async () => {
     underSsh()
     act(() => { setSheetCoversTranscript(true); store.dispatch(setActiveId(null)) })
     await Promise.resolve()
     expect(reads('slot-s')).toHaveLength(0)
     setSheetCoversTranscript(false)
+    await Promise.resolve()
     expect(reads('slot-s')).toHaveLength(1)
     expect(store.getState().dashboard.unreadSlots).not.toContain('slot-s')
+  })
+
+  it('a relay open a later pick superseded hides nothing: bringing Local forward reads the chat', async () => {
+    act(() => { store.dispatch(relayPaneOpened({ id: 'r1', name: 'R1' })) })
+    arrive('slot-s', '2026-12-17T10:06:00Z')
+    sendIfOpen.mockClear()
+    act(() => { store.dispatch(relayOpenStarted({ id: 'r2', name: 'R2' })); store.dispatch(setActiveId(null)) })
+    await Promise.resolve()
+    expect(store.getState().dashboard.unreadSlots).not.toContain('slot-s')
+    expect(reads('slot-s')).toHaveLength(1)
   })
 
   it('Review on a note already gone from the feed sets no cover, and the next uncover reads the chat', async () => {

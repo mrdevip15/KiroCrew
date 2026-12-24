@@ -72,11 +72,19 @@ function subscribe(listener: () => void) {
 // be set where no window renders (a popout copies sessionStorage), so a guard
 // about what the user sees reads this, not the target.
 let shownClose: (() => void) | null = null
+const shownListeners = new Set<() => void>()
 
 /** Called by the mounted window with its close; returns its unmount. */
 export function markCrewWindowShown(close: () => void): () => void {
   shownClose = close
-  return () => { if (shownClose === close) shownClose = null }
+  shownListeners.forEach(l => l())
+  return () => { if (shownClose === close) { shownClose = null; shownListeners.forEach(l => l()) } }
+}
+
+/** Runs *listener* each time a crew window comes on screen in this document or leaves it. */
+export function subscribeCrewWindowShown(listener: () => void): () => void {
+  shownListeners.add(listener)
+  return () => { shownListeners.delete(listener) }
 }
 
 /** Whether a crew window is on screen in this document. */

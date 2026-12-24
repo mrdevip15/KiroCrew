@@ -29,7 +29,7 @@ export function gatewayStopCommand(st: UpdateState | null | undefined): string |
  * Subscribes to the Electron main process's update lifecycle events and mirrors
  * each one into the shared ['update-state'] React Query cache.
  *
- * Must be mounted exactly once at the app root (shell/appShell.tsx) so update events are
+ * Must be mounted exactly once at a time, at the app root (shell/appShell.tsx) or on the setup screen in its place, so update events are
  * captured regardless of which page is visible. Settings > About reads this
  * cache, and the nav dot reads the availability mirrored below — if the
  * subscription lived only inside About, the dot would never light unless the
@@ -49,7 +49,7 @@ export function gatewayStopCommand(st: UpdateState | null | undefined): string |
  * build is staged). Everything else is either transient (a check/download in
  * flight keeps emitting live events) or goes stale in a way that misleads — an
  * offline error from hours ago replayed as current reads as "the update lane
- * is broken now".
+ * is broken now". The setup screen alone passes `restoreOffer`, to restore an offer awaiting consent ('found') too.
  *
  * No-ops in the browser (window.updateAPI is only defined by the Electron preload).
  */
@@ -75,7 +75,7 @@ export function usePolicyGovernedNotification() {
   }, [governed, statusLoaded])
 }
 
-export function useUpdateSubscription() {
+export function useUpdateSubscription(restoreOffer = false) {
   const queryClient = useQueryClient()
   const dispatch = useAppDispatch()
   useEffect(() => {
@@ -103,7 +103,7 @@ export function useUpdateSubscription() {
       if (disposed) return
       const last = info?.lastState
       if (!last) return
-      const worthRestoring = last.state === 'downloaded'
+      const worthRestoring = last.state === 'downloaded' || (restoreOffer && last.state === 'found')
         || (last.state === 'error' && last.phase === 'install')
       if (!worthRestoring) return
       // A live event that arrived while the round-trip was in flight is newer
@@ -115,5 +115,5 @@ export function useUpdateSubscription() {
       disposed = true
       unsubscribe()
     }
-  }, [queryClient, dispatch])
+  }, [queryClient, dispatch, restoreOffer])
 }

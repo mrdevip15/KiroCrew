@@ -6,6 +6,7 @@ import { useAppDispatch, useAppSelector, type RootState } from '../store'
 import { setActiveId } from '../store/instancesSlice'
 import { i18nT } from '../i18n/t'
 import { settingsPath } from './settingsPath'
+import { isInstallStep, updateStepLabel } from './updatePillLabel'
 import type { UpdateState } from '../hooks/useUpdateSubscription'
 import { useUpdateRemindersShown } from '../hooks/useUpdateReminders'
 import { DropdownMenuItem } from './ui/dropdown-menu'
@@ -42,8 +43,7 @@ import { containerImageUpdateDue } from '../utils/releaseVersion'
  * its "available" line for the installing step, so the two cannot disagree.
  */
 export function selectUpdateInstalling(s: RootState): boolean {
-  const step = s.dashboard.updateProgress?.step
-  return !!step && !['done', 'failed', 'error', 'restarting'].includes(step)
+  return isInstallStep(s.dashboard.updateProgress?.step)
 }
 
 /**
@@ -92,6 +92,7 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
     enabled: false, // populated by useUpdateSubscription (shell/appShell.tsx)
     staleTime: Infinity,
   })
+  const step = useAppSelector(s => updateStepLabel(s.dashboard.status, desktop, installing))
 
   // Read only while there is a pill to hide.
   const remindersShown = useUpdateRemindersShown({ enabled: updateAvailable })
@@ -102,29 +103,8 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
   // About), so a label like "Restart to update" would promise an action the
   // click does not perform — a platform-convention trap Chrome/VS Code users
   // fall into once per release.
-  let label = i18nT('components.updatePill.update_available')
-  let Icon = Download
-  if (desktop?.state === 'downloading') {
-    const pct = typeof desktop.percent === 'number' ? Math.round(desktop.percent) : null
-    label = pct === null
-      ? i18nT('components.updatePill.downloading')
-      : i18nT('components.updatePill.downloading_percent', { percent: pct })
-  } else if (desktop?.state === 'installing') {
-    // The desktop app's quit-time install: the app is about to quit for it.
-    label = i18nT('components.updatePill.installing')
-    Icon = RefreshCw
-  } else if (desktop?.state === 'downloaded' || restartReady) {
-    label = i18nT('components.updatePill.update_ready')
-    Icon = RefreshCw
-  } else if (installing) {
-    // The gateway is building the update beside the running one (a one-click or
-    // approved install): one status line, until it is installed or fails.
-    label = i18nT('components.updatePill.installing')
-    Icon = RefreshCw
-  } else if (armed) {
-    label = i18nT('components.updatePill.update_when_i_restart')
-    Icon = RefreshCw
-  }
+  const label = step ?? i18nT('components.updatePill.update_available')
+  const Icon = step === null || desktop?.state === 'downloading' ? Download : RefreshCw
 
   if (variant === 'menu-item') {
     // A menu row reads as an ACTION, and "Update available" alone promised a

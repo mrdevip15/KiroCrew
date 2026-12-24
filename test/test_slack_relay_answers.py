@@ -230,7 +230,7 @@ def test_the_route_reads_the_serving_connection_and_a_bound_channel(monkeypatch)
     from kiro_crew.relay_client.token_source import HostCredential
     from kiro_crew.slack.relay_inbound import install_relay_route
 
-    monkeypatch.setattr(services, "_host_credential", None)
+    monkeypatch.setattr(services, "_host_credentials", {})
     orch = SimpleNamespace(
         _cfg=SimpleNamespace(slack_channels={"C0CONF": object()}),
         _tracking_channels=set(),
@@ -241,7 +241,8 @@ def test_the_route_reads_the_serving_connection_and_a_bound_channel(monkeypatch)
     assert route is not None and (route.api_url(), route.host_token()) == ("", "")
     assert route.gate_channel() == "C0CONF"
     services.note_host_credential(
-        HostCredential(token=HOST_TOKEN, host_url="wss://host-r1.relay.example.dev/v1/host")
+        object(),
+        HostCredential(token=HOST_TOKEN, host_url="wss://host-r1.relay.example.dev/v1/host"),
     )
     assert route.api_url() == "https://slack.r1.relay.example.dev/api/"
     assert route.host_token() == HOST_TOKEN

@@ -1197,6 +1197,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         _crew_log_turn_no,
         _turn_start_mid or "",
         crew_api_chat_stream.sent_ids(turn),
+        getattr(slot, "_active_turn_session_key", ""),
     )
     crew_api_chat_list_events.publish_turn_started(turn.state, slot, _crew_log_turn_no)
     # And the chat's own stream's ``turn.started``, when a caller opened it.

@@ -138,6 +138,9 @@ hours does not send it twice. When a retry answers `404 idempotency_result_gone`
 can still wait in the chat, where the chat's items do not show it: within the 24 hours retry
 with the same key, not with a new one. After them the same key sends the message again.
 
+To stop the running turn, use `cancelChatTurn` (`cancel_chat_turn` in Python and Rust) with
+`{ response_id }`; the chat's stream says how the turn ended.
+
 ## Names
 
 Each operation's function name is a verb and a noun (snake case in Python, `list_models`), set in `tools/operation_names.json`. The

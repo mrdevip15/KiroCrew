@@ -124,6 +124,8 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     crew_api_chat_names.PATH + "/{chat_id}/stream": "crew_api.chats.stream.read",
     # Sends a message to one chat (crew_api_chat_send), the owner only.
     crew_api_chat_names.MESSAGES_PATH: "crew_api.chats.messages.create",
+    # Stops one chat's running turn (crew_api_chat_cancel), the owner only.
+    crew_api_chat_names.CANCEL_PATH: "crew_api.chats.turn.cancel",
     # Bot messaging for the Bot page (crew_api_bot_messaging): owner only, never an app.
     # Each path's handlers audit under their own names (crew_api_bot_messaging.OPERATIONS).
     "/v1/crew/bot-messaging/users": "crew_api.bot_messaging.users.list",

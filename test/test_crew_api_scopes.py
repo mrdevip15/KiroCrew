@@ -315,6 +315,7 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         "/v1/crew/chats/{chat_id}",
         "/v1/crew/chats/{chat_id}/items",
         "/v1/crew/chats/{chat_id}/messages",
+        "/v1/crew/chats/{chat_id}/cancel",
         "/v1/crew/chats/{chat_id}/stream",
     } | {path for _method, path in OPERATIONS}
 

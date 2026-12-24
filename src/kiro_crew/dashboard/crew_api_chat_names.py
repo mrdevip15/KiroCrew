@@ -29,6 +29,11 @@ ITEMS_OPERATION_ID: Final = "get_v1_crew_chats_chat_id_items"
 MESSAGES_PATH: Final = "/v1/crew/chats/{chat_id}/messages"
 #: The OpenAPI ``operationId`` of that path's ``POST``.
 MESSAGES_OPERATION_ID: Final = "post_v1_crew_chats_chat_id_messages"
+#: The path one chat's running turn is stopped with (``crew_api_chat_cancel``), the machine
+#: owner only.
+CANCEL_PATH: Final = "/v1/crew/chats/{chat_id}/cancel"
+#: The OpenAPI ``operationId`` of that path's ``POST``.
+CANCEL_OPERATION_ID: Final = "post_v1_crew_chats_chat_id_cancel"
 #: The scope a delegated credential needs to call it.
 SCOPE: Final = "chats:list"
 #: The OpenAPI schema of one row.

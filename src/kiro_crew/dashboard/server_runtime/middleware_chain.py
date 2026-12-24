@@ -290,8 +290,8 @@ def _install_dashboard_middlewares(
         # as the request arrives (dashboard/shared_turn.py).
         shared_turn_arrival_middleware,
         # Outer to every layer that can refuse, the deny-audit boundary included: on
-        # ``POST /v1/crew/chats`` and ``POST /v1/crew/chats/{chat_id}/messages`` alone, a
-        # refusal of any of them goes out in the Crew API's error shape
+        # ``POST /v1/crew/chats`` and on the ``/messages`` and ``/cancel`` of one chat
+        # alone, a refusal of any of them goes out in the Crew API's error shape
         # (dashboard/crew_api_contract_refusals.py). Every other request passes untouched.
         contract_refusals_middleware,
         # The relay-path header rule (dashboard/kiro_relay): a request the in-process

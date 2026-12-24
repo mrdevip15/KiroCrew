@@ -847,6 +847,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", crew_api_chat_names.MESSAGES_PATH): RouteAccess(
         "crew_api.chats.messages.create", PREVIEW
     ),
+    # Stops the running turn of one of those chats (crew_api_chat_cancel), through the
+    # dashboard's own Stop: the machine owner only, never an app credential.
+    # Contract test: test_crew_api_chat_cancel.py.
+    ("POST", crew_api_chat_names.CANCEL_PATH): RouteAccess("crew_api.chats.turn.cancel", PREVIEW),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the
     # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.

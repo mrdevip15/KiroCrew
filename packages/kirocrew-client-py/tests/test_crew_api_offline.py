@@ -348,6 +348,22 @@ def test_a_chat_message_sends_the_text_and_the_key_and_reads_the_202() -> None:
     assert json.loads(request.content) == {"text": "hello"}
 
 
+def test_a_chat_cancel_names_the_turn_and_reads_the_200() -> None:
+    seen: list[httpx.Request] = []
+    turn = "resp_" + "0" * 32
+    answer = {"object": "chat.cancel", "chat": "chat_" + "0" * 32, "response_id": turn, "status": "cancelling"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=answer)
+
+    crew = _crew(handler, token="tok-1")
+    assert api.cancel_chat_turn(crew, "chat_1", {"response_id": turn}).status == "cancelling"
+    [request] = seen
+    assert (request.method, request.url.path) == ("POST", "/v1/crew/chats/chat_1/cancel")
+    assert json.loads(request.content) == {"response_id": turn}
+
+
 def test_a_file_upload_goes_out_as_multipart_with_its_name() -> None:
     seen: list[httpx.Request] = []
     stored = {

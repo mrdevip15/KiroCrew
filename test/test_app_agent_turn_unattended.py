@@ -382,6 +382,71 @@ def test_an_unattended_task_on_kiro_with_a_read_is_refused_before_a_session_open
     assert waa._held == {}
 
 
+def test_an_unattended_task_on_a_harness_not_known_runs_on_kas() -> None:
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+    from kiro_crew.apps import agent_turn_sdk
+
+    assert una.unattended_backend_override(ACP_BACKEND_KIRO) is None
+    assert una.unattended_backend_override(ACP_BACKEND_KAS) is None
+    assert una.unattended_backend_override(ACP_BACKEND_CLAUDE) == ACP_BACKEND_KAS
+    # A live session is reused as it is, so it keeps its own harness and is judged by it.
+    live = SimpleNamespace(get_provider=lambda _key: object())
+    assert run(agent_turn_sdk._unattended_backend(live, f"{APP}-k-1")) is None
+
+
+def test_an_unattended_task_under_a_claude_default_is_claimed_on_kas(
+    monkeypatch, work: Path, spec, declared, denials
+) -> None:
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
+    from kiro_crew.apps import agent_turn_sdk
+
+    judged: list[Any] = []
+
+    async def _backend(_sessions: Any, _key: str, override: Any = None) -> str:
+        judged.append(override)
+        return override or ACP_BACKEND_CLAUDE
+
+    streaming(monkeypatch, [])
+    monkeypatch.setattr(agent_turn_sdk, "_turn_backend", _backend)
+    monkeypatch.setattr("kiro_crew.config.paths.config_dir", lambda: work.parent)
+    manager = Manager()
+    notes: list[tuple[Any, ...]] = []
+    state = SimpleNamespace(
+        sessions=manager,
+        context_builder=SimpleNamespace(hooks=Gate()),
+        notify=lambda *args, **_kw: notes.append((len(manager.opened), *args)),
+    )
+    turns = agent_turn_sdk.AgentTurnSDK.for_http_app(APP, {"state": state}, data_dir=work.parent)
+    run(turns.pool().run("x", agent=AGENT, unattended=True, work_dir=work))
+    assert [opened["backend_override"] for opened in manager.opened] == [ACP_BACKEND_KAS]
+    assert judged == [None, ACP_BACKEND_KAS, ACP_BACKEND_KAS] and denials == []
+    # The owner is told once, before the first claim, and a later task tells nothing.
+    run(turns.pool().run("x", agent=AGENT, unattended=True, work_dir=work))
+    assert len(manager.opened) == 2
+    [(opened_before, kind, title, body)] = notes
+    assert (opened_before, kind) == (0, "agent")
+    assert title == "Unattended app tasks now use Kiro Agent" and f"{APP}'s" in body
+
+
+def test_the_kas_notice_never_fails_a_task(monkeypatch, tmp_path: Path) -> None:
+    from kiro_crew.apps import unattended_harness_notice as notice
+
+    def _broken(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("bell unavailable")
+
+    monkeypatch.setattr("kiro_crew.config.paths.config_dir", lambda: tmp_path)
+    # No bell claims nothing, so a later gateway with one still tells the owner.
+    assert not run(notice.deliver(None, APP)) and not list(tmp_path.iterdir())
+    assert not run(notice.deliver(_broken, APP))
+    assert (tmp_path / notice.MARKER_FILENAME).is_file()
+
+    def _unwritable() -> Path:
+        raise PermissionError("read-only data home")
+
+    monkeypatch.setattr("kiro_crew.config.paths.config_dir", _unwritable)
+    assert not run(notice.deliver(_broken, APP))
+
+
 def test_only_a_flag_asks_for_an_unattended_run() -> None:
     with pytest.raises(ValueError):
         limits.TaskControls.build(APP, unattended="yes")

@@ -59,6 +59,12 @@ def _clean_cache():
     probe.clear_probe_cache()
 
 
+@pytest.fixture(autouse=True)
+def _no_host_saved_path(_floor_monkeypatch):
+    """A Windows host's registry PATH must not add folders to the re-check's search."""
+    _floor_monkeypatch.setattr("kiro_crew.env_windows_path.persisted_path_additions", lambda: ())
+
+
 def _stub_resolvers(
     monkeypatch,
     *,

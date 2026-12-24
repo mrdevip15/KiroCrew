@@ -1208,7 +1208,8 @@ def _hold_back_executables(
         # A Replace installs mcp.json whole (it is not one of the picked documents); a
         # merge only where there is none.
         if mode == "replace" or not os.path.lexists(mc / "mcp.json"):
-            held["mcp_servers"] = _disable_imported_mcp_servers(snap / "mcp.json")
+            # A server that is already here unchanged stays on or off as it is here.
+            held["mcp_servers"] = _disable_imported_mcp_servers(snap / "mcp.json", mc / "mcp.json")
         elif _same_regular_file_contents(snap / "mcp.json", mc / "mcp.json"):
             # Merge has nothing to install. Rewriting first would create a false conflict.
             with platform_compat.pinned_directory(snap) as staged:
@@ -1277,10 +1278,12 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
             print(f"     {_safe_name(_terminal_safe(name))}")
         print("   Check each one, then enable it on the dashboard's Hooks page.")
     if held.get("mcp_servers"):
-        print("⏸  Restored DISABLED: these MCP servers can run a command or connect to a URL:")
+        print("⏸  Restored DISABLED: these MCP servers are new here, differ from yours")
+        print("   or use files in Kiro Crew's own folder, which a restore can replace:")
         for name in held["mcp_servers"]:
             print(f"     {_safe_name(_terminal_safe(name))}")
         print("   Check each one, then enable it on the dashboard's MCP Servers page.")
+        print("   Kiro Crew's own tools are not affected.")
     if held.get("agent_config"):
         # The held list names what the ARCHIVE carried; a current copy exists only where
         # the live tree has one, so the two cases are not worded alike.

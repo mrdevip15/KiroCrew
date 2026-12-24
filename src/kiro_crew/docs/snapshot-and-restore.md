@@ -383,7 +383,12 @@ result.
 A restored `mcp.json` (a replace, or a merge into an install that has none) comes back
 with every server entry that can run a command, connect to a URL or change a server
 another file declares switched off. The command
-names them; turn each one back on from the MCP Servers page after reading it. The
+names them; turn each one back on from the MCP Servers page after reading it. A server
+you already have with the same settings stays on or off as it is, so on a new computer
+every server comes back switched off, and on the same one only what changed. A server that
+names a file or folder in Kiro Crew's own folder, or one in the workspace, also comes back
+switched off: the restore can replace those files, so it may no longer run what you checked.
+The
 dashboard import does the same when a replace installs the file and lists the names in
 `disabled_mcp_servers`. If switching a server off would discard comments or trailing
 commas, the restore or import refuses the bundle before installing it.

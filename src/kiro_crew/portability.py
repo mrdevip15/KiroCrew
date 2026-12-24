@@ -1041,7 +1041,9 @@ def apply_import_zip(
             from kiro_crew.snapshot import SourceComponentUnsound
 
             try:
-                disabled_mcp_servers = _disable_imported_mcp_servers(snap / "mcp.json")
+                disabled_mcp_servers = _disable_imported_mcp_servers(
+                    snap / "mcp.json", mc / "mcp.json"
+                )
             except OSError as exc:
                 raise SourceComponentUnsound(str(exc)) from exc
         # Published below, once a branch has said whether this import installed the file.

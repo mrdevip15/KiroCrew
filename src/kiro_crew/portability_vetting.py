@@ -328,11 +328,15 @@ def _read_staged_store_bytes(crons_path: Path, dir_fd: int | None) -> bytes | No
 
 
 def _publish_staged_cron_store(crons_path: Path, dir_fd: int | None, data: object) -> None:
-    """Replace the staged store's directory entry with *data*, never writing through it."""
+    """Replace the staged store's directory entry with *data*, never writing through it.
+
+    Bytes are written as they are, anything else as JSON.
+    """
     from kiro_crew.atomic_write import pinned_parent_replace_supported
 
     pinned = dir_fd if dir_fd is not None and pinned_parent_replace_supported() else None
-    atomic_write(crons_path, json.dumps(data, indent=2), parent_dir_fd=pinned)
+    content = data if isinstance(data, bytes) else json.dumps(data, indent=2)
+    atomic_write(crons_path, content, parent_dir_fd=pinned)
 
 
 def _sanitize_cron_text(
@@ -536,10 +540,18 @@ def _disable_imported_script_hooks(hooks_path: Path) -> list[str]:
             os.close(dir_fd)
 
 
-def _disable_imported_mcp_servers(mcp_path: Path) -> list[str]:
+def _disable_imported_mcp_servers(mcp_path: Path, live_path: Path | None = None) -> list[str]:
     """Switch off every server entry in an imported data-home ``mcp.json`` that can run one.
 
-    Returns the names of the entries it switched off. The rule of
+    An entry that is already here unchanged (``mcp_restore_match.is_unchanged``, against the
+    file at *live_path*) is left out of that rule: it takes this install's on or off state.
+    A name alone proves nothing, since an archive can give any name another command. The
+    record of the servers "All on" may switch on is this install's too, not the archive's.
+    Where that would only switch an entry ON in a file that cannot be rewritten, the entry
+    stays off as archived and is named.
+
+    Returns the names of the entries it switched off, and of those the archive brings
+    switched off while this install has them on. The rule of
     :func:`_disable_imported_script_hooks`: a server with a ``command`` runs that command
     when the next agent session starts, and one with a ``url`` is connected to then, and
     the bundle's author, not this user, chose either. An entry with no launch of its own
@@ -561,9 +573,18 @@ def _disable_imported_mcp_servers(mcp_path: Path) -> list[str]:
     callers turn into a refused restore before anything is installed.
     """
     from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+    from kiro_crew.mcp_restore_match import (
+        is_unchanged,
+        live_mcp_document,
+        same_switch,
+        with_member,
+    )
     from kiro_crew.user_json import has_json_comments, loads_user_jsonc, wide_bom_reason
 
     inert_keys = {"timeout", "timeoutMs"}
+    # `mcp_config_entries._SWITCHED_OFF_KEY`, spelled here because that module loads the
+    # dashboard. A test pins the two.
+    all_on_key = "x-kirocrew-switched-off"
 
     def mcp_rewrite_loss(text: str) -> str | None:
         """Identify information the JSON writer would lose when switching servers off."""
@@ -616,28 +637,66 @@ def _disable_imported_mcp_servers(mcp_path: Path) -> list[str]:
         servers = data.get("mcpServers") if isinstance(data, dict) else None
         if not isinstance(servers, dict):
             return []
-        disabled: list[str] = []
+        named: list[str] = []
+        live_data = live_mcp_document(live_path)
+        live_servers = live_data.get("mcpServers")
+        live = live_servers if isinstance(live_servers, dict) else {}
+        live_home = live_path.parent if live_path is not None else mcp_path.parent
+        record = data.pop(all_on_key, None)
+        own_record = live_data.get(all_on_key)
+        if own_record is not None:
+            data[all_on_key] = own_record
+        record_differs = own_record != record
+        switches_off = False
+        switched_on: list[str] = []
         for name, entry in servers.items():
-            if not isinstance(entry, dict) or mcp_entry_is_muted(entry):
+            if not isinstance(entry, dict):
+                continue
+            mine = live.get(name)
+            if is_unchanged(mine, entry, live_home, mcp_path.parent):
+                if same_switch(mine, entry):
+                    continue
+                if mcp_entry_is_muted(entry):
+                    del entry["disabled"]
+                    switched_on.append(str(name))
+                else:
+                    entry["disabled"] = True
+                    switches_off = True
+                continue
+            if mcp_entry_is_muted(entry):
+                if isinstance(mine, dict) and not mcp_entry_is_muted(mine):
+                    named.append(str(name))  # on here, and the restore turns it off
                 continue
             if set(entry) - inert_keys:
                 entry["disabled"] = True
-                disabled.append(str(name))
-        if not disabled:
-            return []
-        if has_json_comments(text):
+                switches_off = True
+                named.append(str(name))
+        commented = has_json_comments(text)
+        loss = None if commented else mcp_rewrite_loss(text)
+        if not switches_off:
+            # The MCP page never rewrites a file with comments, so "All on" cannot act on
+            # the archive's record in one: such a file is installed as archived, with this
+            # install's record put in where it has none.
+            if commented and own_record and record is None:
+                kept = with_member(text, all_on_key, own_record).encode("utf-8")
+                _publish_staged_cron_store(mcp_path, dir_fd, kept)
+            if commented or (loss and not record_differs):
+                return named + switched_on
+            if not switched_on and not record_differs:
+                return named
+        if commented:
             raise OSError(
                 "Switching off servers in the archive's mcp.json would discard comments "
                 "or trailing commas. Remove them from the archived file, or restore "
                 "without the config component."
             )
-        if reason := mcp_rewrite_loss(text):
+        if loss:
             raise OSError(
-                f"The archive's mcp.json {reason}. Fix the archived mcp.json, "
+                f"The archive's mcp.json {loss}. Fix the archived mcp.json, "
                 "or restore without the config component."
             )
         _publish_staged_cron_store(mcp_path, dir_fd, data)
-        return disabled
+        return named
     finally:
         if dir_fd is not None:
             os.close(dir_fd)

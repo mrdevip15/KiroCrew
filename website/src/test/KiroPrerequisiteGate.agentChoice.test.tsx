@@ -877,7 +877,10 @@ describe('KiroPrerequisiteGate agent choice', () => {
     const fix = within(screen.getByTestId('other-agent-detail')).getByTestId('sandbox-blocked-admin-fix')
     expect(fix).toHaveTextContent(/it must run from the gateway's own account/)
     expect(fix).toHaveTextContent(/ask an administrator of this machine to give this account sudo rights/)
-    expect(within(fix).getByRole('button', { name: 'Copy command' })).toHaveTextContent('kirocrew service install')
+    // The running gateway holds the data-home lock, so it stops before the install.
+    expect(fix).toHaveTextContent(/stop this gateway first/)
+    expect(within(fix).getAllByRole('button', { name: 'Copy command' }).map(b => b.textContent))
+      .toEqual(['kirocrew stop', 'kirocrew service install'])
   })
 
   it('names the sandbox SETTING, not the host, when the host sandbox works but is turned off', async () => {

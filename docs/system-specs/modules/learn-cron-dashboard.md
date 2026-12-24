@@ -6845,7 +6845,16 @@ still refresh while the dashboard body is blocked. On a new gateway it:
    cannot start because the host cannot provide the sandbox (reason
    `sandbox_blocked`) and no workload-pod hint shows above it: its notice is
    then the only text saying why, and installing Kiro CLI gives the host no
-   sandbox. The open state is taken once, at mount.
+   sandbox. The open state is taken once, at mount. In that same state
+   (`kasSandboxBlocked`, off the LTS locked gate) the page leads with the
+   sandbox: a **Sandbox unavailable** card (`KasSandboxBlockedCard.tsx`, the
+   sandbox reason, `kirocrew stop` then `kirocrew service install` for the
+   AppArmor remedy,
+   `kirocrew doctor`, and a Check again that re-reads the status) sits above
+   the Kiro CLI card, and the aside names the sandbox instead of "Install Kiro
+   CLI". The Kiro CLI card stays on screen whatever agent is configured. The
+   section's notice then keeps the sandbox reason but not its commands
+   (`AgentNotReadyDetail`'s `fixSteps={false}`), so each command shows once.
    The picker reads `/api/acp-backends`, shows each harness's detected state and
    install command, and lets the owner select a verified harness. Its selected
    row is the one the owner picked, else the configured harness, else the first
@@ -6885,7 +6894,9 @@ still refresh while the dashboard body is blocked. On a new gateway it:
    pod (`container_boundary_hint`: a workload identity and no governance floor that
    requires a sandbox) with no backend and no opt-in, the
    `agent.sandbox_allow_unsandboxed_exec` command and the Docker guide's pod section; when the
-   status's `sandbox_remedy` is `apparmor_userns`, a line saying the command needs sudo
+   status's `sandbox_remedy` is `apparmor_userns`, `kirocrew stop` first (a gateway left
+   running holds the data-home lock, so the installed service would exit), then a line
+   saying the command needs sudo
    from the gateway's own account (`service install` installs for whoever runs it), so a
    user without sudo asks an administrator to grant this account sudo for it, above
    `kirocrew service install`, a line the full-page sandbox

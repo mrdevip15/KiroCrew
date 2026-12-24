@@ -105,6 +105,20 @@ class TestUserSafeFailureReason:
         exc = AcpError("   \n ", transient=False, user_worded=True)
         assert _user_safe_failure_reason(exc) is None
 
+    def test_host_sandbox_refusal_names_the_hosts_fix(self, monkeypatch) -> None:
+        from kiro_crew.dashboard.host_sandbox_refusal import CHANNEL_APPARMOR_TEXT
+        from kiro_crew.sandbox import REMEDY_APPARMOR_USERNS, SandboxUnavailableError
+
+        monkeypatch.setattr("kiro_crew.sandbox.is_docker_container", lambda: False)
+        monkeypatch.delenv("APPIMAGE", raising=False)
+        exc = SandboxUnavailableError(
+            "Sandbox backend unavailable. Probe detail: errno 1 (EPERM).",
+            kind="no_backend",
+            detail="unshare failed",
+            remedy=REMEDY_APPARMOR_USERNS,
+        )
+        assert _user_safe_failure_reason(exc) == f"⚠️ {CHANNEL_APPARMOR_TEXT}"
+
 
 class TestContextThresholdNotices:
     def test_soft_threshold_nudges(self) -> None:

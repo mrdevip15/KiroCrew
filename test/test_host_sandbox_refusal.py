@@ -126,6 +126,62 @@ def test_a_transient_refusal_whose_userns_cap_reads_zero_is_not_retryable() -> N
     assert "retryable" not in meta
 
 
+def test_a_channel_reply_names_the_hosts_fix_and_no_host_detail(monkeypatch) -> None:
+    from kiro_crew.acp.transport_errors import AcpSandboxInitFailed
+    from kiro_crew.sandbox import REMEDY_APPARMOR_USERNS
+
+    monkeypatch.setattr("kiro_crew.sandbox.is_docker_container", lambda: False)
+    monkeypatch.delenv("APPIMAGE", raising=False)
+    apparmor = SandboxUnavailableError(
+        _DIAGNOSTIC, kind="no_backend", detail="unshare failed", remedy=REMEDY_APPARMOR_USERNS
+    )
+    try:
+        try:
+            raise apparmor
+        except SandboxUnavailableError as inner:
+            raise RuntimeError("session start failed") from inner
+    except RuntimeError as outer:
+        assert hsr.channel_text(outer) == hsr.CHANNEL_APPARMOR_TEXT
+    assert "kirocrew service install" in hsr.CHANNEL_APPARMOR_TEXT
+    assert hsr.channel_text(_refusal()) == hsr.CHANNEL_TEXT
+    assert "kirocrew doctor" in hsr.CHANNEL_TEXT
+    init_failed = AcpSandboxInitFailed(layer="kirocrew", detail="setgroups", corroborated=True)
+    assert hsr.channel_text(init_failed) == hsr.CHANNEL_TEXT
+    for text in (hsr.CHANNEL_TEXT, hsr.CHANNEL_APPARMOR_TEXT):
+        assert not _has_detail(text)
+
+
+@pytest.mark.parametrize(
+    "kind, appimage, container",
+    [
+        ("no_backend", "/opt/Kiro Crew.AppImage", False),
+        ("no_backend", "", True),
+        ("foreign_sandbox", "", False),
+    ],
+    ids=["appimage", "container", "outer-sandbox"],
+)
+def test_a_channel_reply_names_no_command_that_does_not_fix_this_launch(
+    monkeypatch, kind, appimage, container
+) -> None:
+    from kiro_crew.sandbox import REMEDY_APPARMOR_USERNS
+
+    monkeypatch.setattr("kiro_crew.sandbox.is_docker_container", lambda: container)
+    monkeypatch.setenv("APPIMAGE", appimage)
+    remedy = REMEDY_APPARMOR_USERNS if kind == "no_backend" else ""
+    refusal = SandboxUnavailableError(_DIAGNOSTIC, kind=kind, detail="probe", remedy=remedy)
+    text = hsr.channel_text(refusal)
+    assert text == hsr.CHANNEL_LAUNCH_TEXT
+    assert "`" not in text
+    assert "AppImage" not in text
+    assert not _has_detail(text)
+
+
+def test_a_channel_reply_keeps_the_retry_wording_for_a_momentary_refusal() -> None:
+    assert hsr.channel_text(_refusal("transient")) is None
+    assert hsr.channel_text(RuntimeError("something else")) is None
+    assert hsr.channel_text(None) is None
+
+
 def test_the_background_start_stop_row_is_typed_and_loses_its_detail_for_a_non_owner() -> None:
     from kiro_crew.dashboard.chat_turn.eager_spawn import (
         _EAGER_SPAWN_FAILURE_CAP,

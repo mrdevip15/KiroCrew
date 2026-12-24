@@ -58,6 +58,31 @@ NON_OWNER_TEXT = (
     f"{_PREFIX} This Crew's host can't start chats right now. Ask the Crew's owner to check it."
 )
 
+#: A chat channel's reply (Telegram, Slack) to a turn the host's sandbox refused.
+#: Fixed text: it names the cause and the command that fixes the host, never the
+#: probe's errno or a path, since a channel's allowed users need not own the host.
+CHANNEL_TEXT = (
+    "This Crew's host can't start the agent: it can't build the OS sandbox agents "
+    "run in, and trying again won't change that. On the host, run `kirocrew doctor` "
+    "to see the cause and its fix."
+)
+#: The same reply when the host restricts unprivileged user namespaces (Ubuntu
+#: 23.10 or newer), whose fix is the AppArmor profile the service install adds.
+CHANNEL_APPARMOR_TEXT = (
+    "This Crew's host can't start the agent: the host restricts unprivileged user "
+    "namespaces, so Kiro Crew's AppArmor profile must be installed first, and trying "
+    "again won't change that. On the host, run `kirocrew service install` (it asks "
+    "for sudo and also runs Kiro Crew as a service)."
+)
+#: The same reply when neither command is the fix: an AppImage or a container the
+#: service's profile does not reach, or an outer sandbox around the gateway. The
+#: refusal's own text, which the owner reads in the dashboard, names that fix.
+CHANNEL_LAUNCH_TEXT = (
+    "This Crew's host can't start the agent, and trying again won't change that. The "
+    "fix depends on how Kiro Crew was started there: the Crew's owner can see it by "
+    "sending a message in the dashboard's chat."
+)
+
 #: Row meta keys that may carry the diagnostic: a gateway notice's token and its
 #: interpolation values (the background-start stop row names the last error there).
 _DETAIL_META_KEYS = (GATEWAY_NOTICE_META_KEY, GATEWAY_NOTICE_ARGS_KEY)
@@ -103,6 +128,30 @@ def row_meta(refusal: Any) -> dict[str, object]:
     ):
         meta["retryable"] = True
     return meta
+
+
+def channel_text(exc: BaseException | None) -> str | None:
+    """A chat channel's reply for a turn *exc* failed, when the host's sandbox refused
+    it; None for any other failure and for a momentary refusal a retry can clear."""
+    from kiro_crew.sandbox import REMEDY_APPARMOR_USERNS
+
+    refusal = host_sandbox_refusal(exc)
+    if refusal is None or row_meta(refusal).get("retryable"):
+        return None
+    if getattr(refusal, "kind", "") == "foreign_sandbox":
+        return CHANNEL_LAUNCH_TEXT
+    if getattr(refusal, "remedy", "") == REMEDY_APPARMOR_USERNS:
+        return CHANNEL_APPARMOR_TEXT if _service_profile_reaches() else CHANNEL_LAUNCH_TEXT
+    return CHANNEL_TEXT
+
+
+def _service_profile_reaches() -> bool:
+    """Whether ``kirocrew service install`` can fix an AppArmor denial for this launch:
+    not in a container nor from an AppImage, as ``sandbox.wrap_argv``'s guidance has it."""
+    from kiro_crew.sandbox import is_docker_container
+    from kiro_crew.service.apparmor import default_exec_path
+
+    return not is_docker_container() and default_exec_path() is None
 
 
 def row_text(text: str) -> str:

@@ -458,11 +458,17 @@ class OrphanStallMonitor(ManagerComponent):
                     recovery = tombstone_recovery_action(agent_id, state)
                     has_result = recovery != "notification_pending"
                     if pid:
-                        await self._manager._end_orphan_process(
+                        ended = await self._manager._end_orphan_process(
                             agent_id,
                             state,
                             reason=f"orphaned subagent {agent_id} from a prior gateway run",
                         )
+                        if ended in ("failed", "unreadable"):
+                            # It may still run on this conversation, so the run is not
+                            # resumed beside it. Held from here: the tombstone, which
+                            # carries the flag, waits for the notice.
+                            state["leaked_process"] = True
+                            self._manager._held_orphans.add(agent_id)
 
                     # The tombstone excludes the folder from every later
                     # reconciliation, so it is written only once the notice is
@@ -531,8 +537,12 @@ class OrphanStallMonitor(ManagerComponent):
             for agent_id, state, has_result, tombstone in reconciled:
                 # A recorded run whose conversation survived continues instead of
                 # being announced lost; its parent chat gets one line saying so.
-                if agent_id in resume_ids and await subagent_restart_resume.resume_and_settle(
-                    self._manager, agent_id, state, tombstone
+                if (
+                    agent_id in resume_ids
+                    and "leaked_process" not in tombstone
+                    and await subagent_restart_resume.resume_and_settle(
+                        self._manager, agent_id, state, tombstone
+                    )
                 ):
                     continue
                 # Notify user about the orphaned agent. Injection happens
@@ -606,7 +616,8 @@ class OrphanStallMonitor(ManagerComponent):
         guarded kill an orphan gets. The flag is dropped once nothing is left
         to try -- the kill landed, the process is gone, or the lease table
         refused it because other tenants hold it -- and kept after a kill that
-        failed, so the next start tries again.
+        failed or a live pid whose identity could not be read, so the next start
+        tries again.
         """
         for state in await asyncio.to_thread(list_leaked_processes):
             agent_id = state.get("id", "")
@@ -627,6 +638,13 @@ class OrphanStallMonitor(ManagerComponent):
                     logger.warning(
                         "Leaked process of subagent %s not ended: pid=%s is running but "
                         "cannot be verified as the run's; it may still be running",
+                        agent_id,
+                        state.get("pid"),
+                    )
+                elif outcome == "unreadable":
+                    logger.warning(
+                        "Leaked process of subagent %s not ended: the identity of pid=%s "
+                        "cannot be read; the next start tries again",
                         agent_id,
                         state.get("pid"),
                     )
@@ -662,7 +680,7 @@ class OrphanStallMonitor(ManagerComponent):
                         "names no pid; dropping the flag",
                         agent_id,
                     )
-                if outcome != "failed":
+                if outcome not in ("failed", "unreadable"):
                     await asyncio.to_thread(clear_leaked_process, agent_id)
             except Exception:
                 logger.warning("Failed to end leaked process of %s", agent_id, exc_info=True)
@@ -674,10 +692,12 @@ class OrphanStallMonitor(ManagerComponent):
 
         Returns the audited outcome -- ``killed``, ``refused`` or ``failed`` --
         ``unverified`` when the recorded pid is running but cannot be shown to be
-        the run's (``_is_orphan_process`` is False: no ``/proc`` on this
-        platform, an unreadable start time, or a process started after the
-        recorded spawn: a recycled pid), so nothing was signalled, or None when the recorded pid is not
-        running, so there was nothing to end.
+        the run's (``is_recorded_process`` is False: no ``/proc`` on this
+        platform, an unreadable start time, or a later process on a recycled
+        pid), so nothing was signalled, ``unreadable`` when the identity could not
+        be read, at the record or now, and the start ticks do not rule the pid
+        out, so nothing was signalled and the process may still be the run's, or
+        None when the recorded pid is not running, so there was nothing to end.
         """
         # Imported HERE, not at this module's top, and structurally required
         # rather than a style choice: ``bind_component_globals`` rebuilds every
@@ -691,6 +711,7 @@ class OrphanStallMonitor(ManagerComponent):
         # against that and walks off the top of the package.
         from kiro_crew.process_identity import teardown_barriers
         from kiro_crew.runtime_ownership import authorize_runtime_kill
+        from kiro_crew.subagent_manager.pid_record import is_recorded_process
 
         pid = state.get("pid")
         if not pid or not self._manager._is_pid_alive(pid):
@@ -698,10 +719,10 @@ class OrphanStallMonitor(ManagerComponent):
         # Stays ``unverified`` unless the identity check below passes: a live
         # pid it cannot vouch for was not signalled, which is not "not running".
         outcome: str | None = "unverified"
-        # Use pid_recorded_at (when PID was actually written) instead of
-        # started (folder creation time) to avoid false negatives under load
-        pid_recorded_at = state.get("pid_recorded_at", state.get("started", 0))
-        if self._manager._is_orphan_process(pid, pid_recorded_at):
+        is_own = is_recorded_process(state, pid, self._manager._is_orphan_process)
+        if is_own is None:
+            return "unreadable"
+        if is_own:
             # ``state.json`` is a record this run wrote before the
             # restart, and it says nothing about who is using the
             # process NOW. A shared runtime carries the parent and

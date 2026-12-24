@@ -194,6 +194,10 @@ class SubagentManager:
         self._orphan_notice_gate: asyncio.Event | None = (
             asyncio.Event() if hold_orphan_notices else None
         )
+        #: Ids of the orphans whose process the boot sweep could not end or identify:
+        #: they hold their conversation until their tombstone does, and the
+        #: continuation gate (``_leaked_process_holding``) drops them then.
+        self._held_orphans: set[str] = set()
         # ``_max_concurrent`` is the EFFECTIVE cap every admission read site
         # consults: ``min(user cap, adaptive cap)``. The user's resolved cap
         # (``agent.max_subagents`` / the auto ceiling) is the ceiling in

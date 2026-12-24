@@ -853,6 +853,10 @@ async def _bind_shared_handle_impl(
             exc_info=True,
         )
     if runtime.pid:
+        # Imported here: an ``_impl`` runs on the subagent module's globals, where
+        # this module's top-level imports do not exist (``bind_component_globals``).
+        from kiro_crew.subagent_manager.pid_record import pid_incarnation
+
         info._pid = runtime.pid
         # Out of startup (see the dedicated-process PID record in
         # ``_run_inner``): wake a spawn the in-startup bound is holding.
@@ -862,7 +866,11 @@ async def _bind_shared_handle_impl(
             # write through the run-owned off-loop drain so cancellation
             # cannot detach a stale whole-file writer.
             await self._manager._write_state_off_loop(
-                info, "PID record", pid=runtime.pid, pid_recorded_at=time.time()
+                info,
+                "PID record",
+                pid=runtime.pid,
+                pid_recorded_at=time.time(),
+                pid_incarnation=pid_incarnation(runtime.pid),
             )
         except Exception:
             logger.debug(

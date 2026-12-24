@@ -66,6 +66,10 @@ def _is_orphan_process(pid: int, spawned_at: float) -> bool:
     the agent was spawned (indicating PID reuse), and when the start time cannot
     be read: the process is gone, or there is no ``/proc`` (macOS, Windows).
 
+    A wall-clock step between the record and this call moves the answer, so
+    ``subagent_manager.pid_record.is_recorded_process`` asks it only for a
+    record that has no ``pid_incarnation`` field.
+
     The ``/proc/<pid>`` directory's own ``st_ctime`` is not a start time: procfs
     stamps it when it first builds that inode, at the first lookup of the pid or
     again after the dentry was reclaimed, so a long-lived process can read as

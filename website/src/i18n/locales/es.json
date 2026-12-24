@@ -24220,6 +24220,8 @@
       "answer_not_sent": "Tu respuesta no se envió. Responde otra vez.",
       "stop_listening": "Dejar de escuchar",
       "stop_voice": "Dejar de leer",
+      "live_voice_failed": "Falló la voz en directo. Se usan tus ajustes de voz.",
+      "live_voice_stopped": "La voz en directo se detuvo. Se usan tus ajustes de voz.",
       "listening_ended": "Se dejó de escuchar",
       "status_speaking": "Leyendo en voz alta",
       "voice_failed": "Falló la entrada de voz"
@@ -24259,6 +24261,9 @@
       "screenshots_tip": "Si está desactivado, «Pregúntale a {{productName}}» no envía capturas de pantalla, aunque «Adjuntar capturas de pantalla» esté activado",
       "speak_replies": "Leer las respuestas en voz alta",
       "save_failed": "No se pudo guardar. Inténtalo de nuevo.",
+      "live_voice": "Voz en directo",
+      "live_voice_hears": "Mientras haya una sesión de voz abierta, {{provider}} oye el micrófono, también mientras suena una respuesta y cuando hablan otras personas.",
+      "live_voice_unread": "No se pudo cargar la voz en directo",
       "state_failed": "No se pudieron cargar los interruptores de abajo"
     },
     "permissions": {

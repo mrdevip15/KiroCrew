@@ -9118,7 +9118,7 @@ so no capture reaches a live view. A failed read withholds.
 
 **The state and its frame.** Every route answers the `State`
 (`available`, `reason` of `""`, `not_macos` or `computer_use_off`, `screenshots`,
-`speak_replies`, `preview`, `slot`, `session_key`, `run`), with its disk reads off the
+`speak_replies`, `preview`, `duplex_voice`, `slot`, `session_key`, `run`), with its disk reads off the
 loop. Each change of the run or its session pushes
 `{"type": "desktop_agent_state", "data": State}` to the host owner's sockets only
 (`deliver_ws_host_owners`, the envelope every owner frame uses); a teammate's socket
@@ -10104,13 +10104,14 @@ line under the row (`desktopAgent.open_ask_app_failed`), which the next click cl
 **The routes** (`dashboard/handlers/computer_use_desktop_agent.py`): `GET
 /api/computer-use/desktop-agent` (`desktop_agent.read`) and `POST .../summon`,
 `.../ask`, `.../stop`, `.../pause`, `.../resume`, `.../panel-input`, `.../addressed`,
-and `.../opened` (in `dashboard/handlers/desktop_agent_sessions_routes.py`, the
-panel's answer to an open), each `unstable`. Every refusal body is `{"error": code, "code": code}` with a
+`.../opened` (in `dashboard/handlers/desktop_agent_sessions_routes.py`, the panel's
+answer to an open), and `.../voice` and `.../voice-provider` ("A duplex voice
+provider"), each `unstable`. Every refusal body is `{"error": code, "code": code}` with a
 lower_snake `code`. The order: 403
 `internal_secret_required` for the internal secret, 403 `dashboard_user_required`
 for an app token, then `require_owner_for_dashboard_caller` (a Shared Crew teammate
 is refused by path, `COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`), then 404 off macOS,
-then, for summon, ask and addressed, 409 `desktop_agent_off` while the feature preview
+then, for summon, ask, addressed and voice, 409 `desktop_agent_off` while the feature preview
 is off.
 Summon reads, off the loop, the frontmost app in window order that is not Kiro Crew,
 else the first other app, and answers `{"front_app": {"name", "bundle_id"}}` or
@@ -10564,6 +10565,95 @@ as words a send gave back do, it sends nothing and brings the field into view wi
 keys, as a summons does; under a card with no run live the card stays in front of it. It is the only way to take the words: a press on the face
 only opens the run. The agent's own voice from the self-echo guard is kept the same
 way, begun while the voice played or in the tail.
+
+### A duplex voice provider
+
+One backend may hear the person and speak in one session. Core ships none: an edition
+registers it through the optional `SpeechProviderRegistry.duplex_providers()`
+(`platform-context.md`), and with none registered nothing is offered. The agent stays
+the one that thinks: it writes every word that is spoken, and who an utterance is for is
+decided as above.
+
+**The owner's choice** is one name in the keystone `duplex_voice_choice.json`
+(`computer_use/desktop_agent/voice_choice.py`), because whoever writes it decides who
+hears the microphone. `GET .../voice-provider` (`desktop_agent.voice_provider.read`)
+answers `{"chosen", "providers"}`, one capability row per registered provider. `PUT`
+(`desktop_agent.voice_provider`) `{"provider"}` picks one, or none for `""`, and ends
+every open session. Picking needs the preview; dropping does not. 400 `invalid_provider`
+for a name nobody registered. The setup card's **Live voice** row (`DuplexVoiceRow.tsx`)
+reads it and draws nothing with no provider. A provider is picked only after **Allow**,
+beside the line that says who hears the microphone and when. The `State`'s
+`duplex_voice` says that a registered provider is picked.
+
+**The socket** `GET .../voice` (`desktop_agent.voice`,
+`dashboard/handlers/desktop_agent_voice.py`) checks the origin, then takes the gate of
+the other desktop agent routes, preview included. Then 409 `computer_use_off`, 503
+`duplex_busy` past two sessions, 409 `duplex_provider_missing` with no registered
+choice. The start and the end are audited, with no words.
+
+| The page sends | It gets |
+|---|---|
+| binary PCM, 16 kHz mono 16-bit | `ready`, `partial`, `final`, `endpoint`, `error`, as on `/api/ws/stt` |
+| `say {id, text}`: one sentence, at most 2,000 characters | `sentence {id, text}`: what is really read, cleaned and redacted; then `speech {id, audio, words?}`: a base64 WAV piece, the first with the provider's own words |
+| `interrupt`: nothing asked for so far plays | `said {id, reason}`: `done`, `interrupted` (the provider stopped it, and the reply goes on) or `fallback` |
+| `stop`: the microphone ended | the last `final`s, then the close |
+
+**What plays** (`dashboard/duplex_voice.py`). The sentence is redacted with the
+edition's own patterns, before and after its markup is taken out, then given to the
+provider, one at a time. Audio plays only for the sentence the provider has now, and
+only when the words it names are that sentence. Anything else it says is dropped, and
+the person's words still reach the page. A sentence is `fallback`, for the
+text-to-speech provider, when its words differ, when it ends with no audio, or when no
+audio came in 1.5 s. More words, or far more sound, than the sentence takes is cut and
+ends as `interrupted`, so no question in it waits for an answer; a first piece that long
+is `fallback`, since nothing was sent. The deadline claims the sentence at once, and
+what comes for it later is dropped.
+
+**The same sentence** (`spoken_match.py`, pure and with no regex). The sentence is
+turned into the ways it can be read, and the provider's text must be one of them from
+the first token to the last. Only a short fixed list says nothing: a stop, comma, colon,
+semicolon, question or exclamation mark at a word's end, a quote, a bracket, and a
+hyphen between two letters. Every other sign must come back as itself or as its known
+word ("slash", "dot", "percent", "minus", "home directory"), whatever spaces are around
+it. A word after a number compares with its case, since it may be a unit (`mg` is not
+`Mg`). A number may be spoken in English: `$1,284.50` is "one thousand two hundred
+eighty four dollars and fifty cents". Anything else goes to text-to-speech: of the 420
+measured turns 5.7%, 11 because a right reading left a sign of a path or a name unsaid,
+and 13 because the model was silent or answered by itself.
+
+**An end.** A provider that ends, refuses audio, stalls inside a sentence for 5 s, or
+does not answer a call in 3 s ends the session with `error` `duplex_failed`. The other
+codes are `duplex_max_duration` (5 minutes) and `duplex_provider_changed`, which is any
+withdrawn grant: the owner's own write to the choice or to Computer Use ends the session
+at once, also while it starts, and the session asks every 2 s for Computer Use (a policy
+included), the preview, and that the choice still names the provider it opened with. A
+save that failed ends nothing. The page gets the `error` before any cleanup.
+
+**A normal stop.** `stop` makes the gateway call `end_audio()` and relay the last
+transcripts until the provider ends its events, for 3 s at most, then close. No audio,
+no word and no provider message is stored or logged. Pinned by `test_duplex_voice.py`
+and `test_spoken_match.py`, whose table holds what two public models said in 420 turns.
+
+**In the panel** (`website/src/lib/duplexVoice.ts`). A hands-free session takes the
+picked provider as it opens, and a later pick waits for the next one.
+`voiceSessionSocket` stands where the speech-to-text socket stands, so the capture, the
+endpoints, the echo rule and the addressee check are unchanged. The playback queue
+(`voicePlayback.ts`) gives each sentence to the provider in its turn and plays the audio
+in its own queue; a `fallback` sentence goes to `/api/voice/synthesize` in its place, in
+the `sentence` form. A sentence starts only once the one before it has been heard to its
+end whenever the reader changes, since the players know nothing of each other. The echo
+rule reads the provider's words beside the written ones (`noteWords`). A stop clears the
+page's own audio first, since the provider sends it far ahead of what plays, then sends
+`interrupt` when a sentence is still with the provider. A session is not rolled while a
+reply plays on its socket, up to `ROLL_LATEST_MS`.
+
+When the provider's socket ends by itself, the same capture goes on over `/api/ws/stt`:
+the capture holds its audio as before its first `ready` (and at a minute stops and
+drains, as any capture does), and the words of an utterance with no end yet leave the
+field and are kept for a press (`onProviderLost`), so two people's words never join. A
+sentence heard in part is not read again; the later ones go to text-to-speech. A failure
+is an error notice and an expected end the status line, and the provider is not tried
+again in that session. Pinned by the `*duplex*` tests under `website/src`.
 
 ### The permissions card and the guide
 
@@ -11069,6 +11159,10 @@ Pinned by `test_desktop_agent_sessions.py`, `test_desktop_agent_sessions_state.p
 | `dashboard/handlers/computer_use_settings_window.py` | The desktop agent's ninth route, System Settings' window frame for the permission guide, behind the same gate and the keystone |
 | `dashboard/desktop_agent_sessions.py` | The desktop agent chat's session tools: which chat they answer (`desktop_chat_of`, `with_desktop_tools`), the roster from the owner's sidebar less the rows they never read, the overview and what an open names |
 | `dashboard/desktop_agent_sessions_find.py` | `sessions_find`: the field match over title, summary, folder and tags, and the dashboard's content search, ranked and given a reason |
+| `spoken_match.py` | Whether a duplex voice provider's words are the sentence core asked for |
+| `computer_use/desktop_agent/voice_choice.py` | The duplex voice provider the owner picked |
+| `dashboard/duplex_voice.py` | One duplex voice session: the frames, the two rules, the fall back |
+| `dashboard/handlers/desktop_agent_voice.py` | The duplex voice socket and the choice routes |
 | `dashboard/handlers/desktop_agent_sessions_routes.py` | The three strict internal routes of the session tools, the `desktop_agent_open` frame and the desktop agent's tenth owner route, `.../opened`, the panel's answer |
 | `mcp_tools/catalog/desktop_sessions.py`, `mcp_tools/desktop_sessions.py` | The session tools' declarations, loaded only for a chat that has the tools (`mcp_tools.GIVEN_DOMAINS`), and their handlers |
 | `computer_use/settings_window_macos.py` | System Settings' largest on-screen layer-0 window, from one window-list pass that reads owner pid, layer and bounds only |

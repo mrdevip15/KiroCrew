@@ -144,10 +144,18 @@ export interface DesktopAgentState {
   speak_replies: boolean
   /** The gateway's answer for the Ask Kiro Crew feature preview. */
   preview: boolean
+  /** The owner picked a duplex voice provider this edition has. Absent when not. */
+  duplex_voice?: boolean
   /** The current desktop chat, empty when there is none yet. */
   slot: string
   session_key: string
   run: DesktopAgentRun
+}
+
+/** The duplex voice providers this edition has (none in core), and the one the owner picked. */
+export interface DuplexVoiceChoice {
+  chosen: string
+  providers: unknown
 }
 
 /** The answer to `POST /api/computer-use/desktop-agent/addressed`. */
@@ -317,6 +325,9 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     /** The panel's answer to a `desktop_agent_open` frame: whether the app showed it. */
     desktopAgentOpened: (id: string, opened: boolean) =>
       post('/api/computer-use/desktop-agent/opened', { id, opened }).then(j) as Promise<{ ok: true }>,
+    getDuplexVoiceChoice: () => get('/api/computer-use/desktop-agent/voice-provider').then(j) as Promise<DuplexVoiceChoice>,
+    setDuplexVoiceChoice: (provider: string) =>
+      put('/api/computer-use/desktop-agent/voice-provider', { provider }).then(j) as Promise<DuplexVoiceChoice>,
     /** Whether an utterance the voice session heard was meant for the agent. Every
      *  failure reads as `none`, a check past `ADDRESSED_DEADLINE_MS` included: an
      *  utterance nobody judged is not taken. */

@@ -10535,6 +10535,8 @@
       "answer_not_sent": "Your answer did not go through. Answer again.",
       "stop_listening": "Stop listening",
       "stop_voice": "Stop reading",
+      "live_voice_failed": "Live voice failed. Using your voice settings.",
+      "live_voice_stopped": "Live voice stopped. Using your voice settings.",
       "listening_ended": "Listening stopped",
       "status_speaking": "Reading aloud",
       "voice_failed": "Voice failed"
@@ -10574,6 +10576,9 @@
       "screenshots_tip": "Ask {{productName}} sends no screenshots while this is off, even with Attach screenshots on",
       "speak_replies": "Speak replies",
       "save_failed": "Could not save. Try again.",
+      "live_voice": "Live voice",
+      "live_voice_hears": "While a voice session is open, {{provider}} hears the microphone, also while a reply plays and when other people speak.",
+      "live_voice_unread": "Could not load Live voice",
       "state_failed": "Could not load the switches below"
     },
     "permissions": {

@@ -290,6 +290,14 @@ def register(app: web.Application) -> None:
         "/api/computer-use/desktop-agent/addressed", handlers.api_desktop_agent_addressed
     )
     app.router.add_post("/api/computer-use/desktop-agent/opened", _desktop_agent_opened)
+    # The duplex voice session and its provider, same gate (``handlers/desktop_agent_voice.py``).
+    app.router.add_get("/api/computer-use/desktop-agent/voice", handlers.api_desktop_agent_voice)
+    app.router.add_get(
+        "/api/computer-use/desktop-agent/voice-provider", handlers.api_voice_provider_get
+    )
+    app.router.add_put(
+        "/api/computer-use/desktop-agent/voice-provider", handlers.api_voice_provider_put
+    )
     # System Settings' window frame for the permission guide, under the same gate
     # (``handlers/computer_use_settings_window.py``).
     app.router.add_get(

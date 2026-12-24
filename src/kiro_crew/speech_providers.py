@@ -31,7 +31,12 @@ from kiro_crew.platform.context import PlatformCompositionError, installed_conte
 from kiro_crew.platform.interfaces import ProviderAction, ProviderStatus
 
 if TYPE_CHECKING:
-    from kiro_crew.platform.interfaces import SpeechProviderRegistry, SttProvider, TtsProvider
+    from kiro_crew.platform.interfaces import (
+        DuplexProvider,
+        SpeechProviderRegistry,
+        SttProvider,
+        TtsProvider,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +109,27 @@ def registered_tts_names() -> Tuple[str, ...]:
     return _names(_read("tts_providers", ()))
 
 
+def _duplex(registry: Any) -> Any:
+    """``duplex_providers()`` of *registry*: optional, so one built before it has none."""
+    offer = getattr(registry, "duplex_providers", None)
+    return tuple(offer() or ()) if callable(offer) else ()
+
+
+def duplex_providers() -> "Tuple[DuplexProvider, ...]":
+    """The edition's duplex voice providers, in registration order. Core has none."""
+    speech = _installed_speech()
+    try:
+        return _duplex(speech)
+    except Exception:
+        logger.debug("speech registry duplex_providers() failed; offering none", exc_info=True)
+        return ()
+
+
+def duplex_provider(name: str) -> "Optional[DuplexProvider]":
+    """The edition's duplex voice provider called *name*, or ``None``."""
+    return next((p for p in duplex_providers() if name and p.name == name), None)
+
+
 def _default(fn_name: str) -> Optional[str]:
     value = _read(fn_name, None)
     return value if isinstance(value, str) and value else None
@@ -158,7 +184,8 @@ def validate_speech_registry(registry: "SpeechProviderRegistry") -> None:
     Raises ``PlatformCompositionError`` when a registered STT name is a built-in,
     a retired name or ``off``; when a registered TTS name is a built-in; when a
     name is empty or registered twice; when a default names no known provider;
-    or when the registry cannot be read at all. The Default registry passes.
+    or when the registry cannot be read at all. Duplex voice names are
+    checked like the others. The Default registry passes.
     """
     # Imported here: this module is imported by the config loader, and both the
     # STT section and ``voice_reply`` sit above it.
@@ -167,6 +194,7 @@ def validate_speech_registry(registry: "SpeechProviderRegistry") -> None:
     try:
         stt = tuple(registry.stt_providers() or ())
         tts = tuple(registry.tts_providers() or ())
+        duplex = _duplex(registry)
         default_stt = registry.default_stt()
         default_tts = registry.default_tts()
     except PlatformCompositionError:
@@ -186,6 +214,8 @@ def validate_speech_registry(registry: "SpeechProviderRegistry") -> None:
         frozenset(VALID_PROVIDERS) | frozenset(REMOVED_PROVIDERS),
         "is a built-in or removed TTS provider",
     )
+
+    _checked_names(duplex, "duplex voice", frozenset({"off"}), "means no provider")
 
     if default_stt is not None and default_stt not in (*_VALID_STT_PROVIDERS, *stt_names):
         raise _refuse(f"default_stt() names {default_stt!r}, which is not an STT provider")

@@ -282,6 +282,11 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Transcription partials and finals are redacted before they leave the process.",
     ),
     (
+        "Duplex voice session",
+        "dashboard/duplex_voice.py",
+        "What the person said, and each sentence a voice provider is given to read, are redacted.",
+    ),
+    (
         "Dashboard live log stream",
         "dashboard/handlers/updates_streams.py",
         "The live log stream and its ring replay reach every dashboard-user socket and "

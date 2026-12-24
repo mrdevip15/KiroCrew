@@ -636,6 +636,15 @@ def memory_provider_consent_path() -> Path:
     return config_dir() / "memory_provider_consent.json"
 
 
+def duplex_voice_choice_path() -> Path:
+    """Return path to duplex_voice_choice.json: the duplex voice provider the owner picked.
+
+    Same KEYSTONE class as :func:`decisions_consent_path`: the named provider hears the
+    microphone (``computer_use.desktop_agent.voice_choice``). Respects ``KIROCREW_HOME``.
+    """
+    return config_dir() / "duplex_voice_choice.json"
+
+
 def memory_provider_migrations_dir() -> Path:
     """Return the directory holding memory move jobs and their id ledgers.
 

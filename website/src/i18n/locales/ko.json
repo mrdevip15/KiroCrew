@@ -23152,6 +23152,8 @@
       "answer_not_sent": "답변을 보내지 못했습니다. 다시 답변해 주세요.",
       "stop_listening": "듣기 중지",
       "stop_voice": "읽어 주기 중지",
+      "live_voice_failed": "실시간 음성에 오류가 발생했습니다. 음성 설정을 사용합니다.",
+      "live_voice_stopped": "실시간 음성이 중지되었습니다. 음성 설정을 사용합니다.",
       "listening_ended": "듣기가 중지됨",
       "status_speaking": "읽어 주는 중",
       "voice_failed": "음성 입력 실패"
@@ -23191,6 +23193,9 @@
       "screenshots_tip": "끄면 '스크린샷 첨부'가 켜져 있어도 '{{productName}}에게 질문'은 스크린샷을 보내지 않습니다",
       "speak_replies": "답변 읽어 주기",
       "save_failed": "저장하지 못했습니다. 다시 시도하세요.",
+      "live_voice": "실시간 음성",
+      "live_voice_hears": "음성 세션이 열려 있는 동안 답변이 재생될 때와 다른 사람이 말할 때도 {{provider}}에서 마이크를 듣습니다.",
+      "live_voice_unread": "실시간 음성을 불러오지 못했습니다",
       "state_failed": "아래 스위치를 불러오지 못했습니다"
     },
     "permissions": {

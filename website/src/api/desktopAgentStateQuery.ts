@@ -43,6 +43,7 @@ export function readDesktopAgentState(value: unknown): DesktopAgentState | null 
     screenshots: raw.screenshots === true,
     speak_replies: raw.speak_replies === true,
     preview: raw.preview === true,
+    ...(raw.duplex_voice === true ? { duplex_voice: true } : {}),
     slot: text(raw.slot),
     session_key: text(raw.session_key),
     run,

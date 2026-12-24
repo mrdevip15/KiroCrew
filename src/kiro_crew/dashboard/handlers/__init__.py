@@ -1180,6 +1180,13 @@ from kiro_crew.dashboard.handlers.decisions_sagemaker import (  # noqa: E402, F4
     api_decisions_provider_sagemaker_test,
 )
 
+# The desktop agent's duplex voice session and the provider the owner picks for it.
+from kiro_crew.dashboard.handlers.desktop_agent_voice import (  # noqa: E402, F401
+    api_desktop_agent_voice,
+    api_voice_provider_get,
+    api_voice_provider_put,
+)
+
 # MCP message-body fields — owner-gated, and the ONLY writer of
 # ``mcp_body_fields.json`` (see ``security.mcp_body_fields``).
 from kiro_crew.dashboard.handlers.mcp_body_fields import (  # noqa: E402, F401

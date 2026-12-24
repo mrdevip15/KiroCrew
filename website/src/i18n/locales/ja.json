@@ -23152,6 +23152,8 @@
       "answer_not_sent": "回答を送信できませんでした。もう一度回答してください。",
       "stop_listening": "聞き取りを停止",
       "stop_voice": "読み上げを停止",
+      "live_voice_failed": "ライブ音声でエラーが発生しました。音声設定を使います。",
+      "live_voice_stopped": "ライブ音声が停止しました。音声設定を使います。",
       "listening_ended": "聞き取りを停止しました",
       "status_speaking": "読み上げ中",
       "voice_failed": "音声入力に失敗しました"
@@ -23191,6 +23193,9 @@
       "screenshots_tip": "オフのときは、「スクリーンショットを添付」がオンでも「{{productName}} に質問」はスクリーンショットを送りません",
       "speak_replies": "返信を読み上げる",
       "save_failed": "保存できませんでした。もう一度お試しください。",
+      "live_voice": "ライブ音声",
+      "live_voice_hears": "音声セッションが開いている間、返答の再生中やほかの人が話しているときも、{{provider}} がマイクの音声を聞きます。",
+      "live_voice_unread": "ライブ音声を読み込めませんでした",
       "state_failed": "下のスイッチを読み込めませんでした"
     },
     "permissions": {

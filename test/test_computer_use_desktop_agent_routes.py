@@ -63,6 +63,7 @@ STATE_KEYS = {
     "screenshots",
     "speak_replies",
     "preview",
+    "duplex_voice",
     "slot",
     "session_key",
     "run",

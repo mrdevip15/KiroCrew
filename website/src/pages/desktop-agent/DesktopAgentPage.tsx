@@ -362,6 +362,10 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         <ErrorNotice variant="inline" message={panel.chatFailure} testId="desktop-agent-chat-error" />
         <ErrorNotice variant="inline" message={panel.voiceError} testId="desktop-agent-voice-error" />
         <ErrorNotice variant="inline" message={panel.listeningEnded || null} testId="desktop-agent-listening-ended" />
+        <ErrorNotice variant="inline" message={panel.providerEnd === 'failed' ? i18nT('desktopAgent.panel.live_voice_failed') : null} testId="desktop-agent-live-voice-failed" />
+        {panel.providerEnd === 'ended' && (
+          <div className="text-muted" role="status" data-testid="desktop-agent-voice-fell-back">{i18nT('desktopAgent.panel.live_voice_stopped')}</div>
+        )}
         {unconfirmed && (
           <div className="text-warn-text" role="status" data-testid="desktop-agent-unconfirmed">{unconfirmed}</div>
         )}

@@ -97,6 +97,7 @@ import { stopSpeaking } from '../chat/speakReply'
 import { speakRepliesOf } from '../../lib/autoSpeakSlots'
 import { desktopAgentFeed, type DesktopAgentFeed } from './desktopAgentSteps'
 import type { TrayFace } from './orbRuling'
+import { setDuplexPicked, useProviderEnd } from '../../lib/duplexVoice'
 import { useHandsFreeSession } from './useHandsFreeSession'
 import { afterFieldText } from './handsFree'
 import { i18nT } from '../../i18n/t'
@@ -473,6 +474,9 @@ export function useDesktopAgentPanel() {
     available: !state || state.available,
     onLost: () => setListeningEnded(true),
   })
+  const duplexVoice = state?.duplex_voice === true
+  useLayoutEffect(() => setDuplexPicked(duplexVoice), [duplexVoice])
+  const providerEnd = useProviderEnd()
   const { isOpen: sessionOpen, close: closeSession, openSession, escape: sessionEscape, onEndpoint: sessionEndpoint, handBack: sessionHandBack, sameSession: sessionStamp } = handsFree
   draftRef.current = handsFree.draft
   /** The shortcut sent a capture while the field was off the screen. */
@@ -1173,6 +1177,7 @@ export function useDesktopAgentPanel() {
     error: error || (controlFailed && live ? i18nT('desktopAgent.panel.action_failed') : ''),
     // A voice error showing already says why the listening stopped.
     listeningEnded: listeningEnded && !voice.voice.error ? i18nT('desktopAgent.panel.listening_ended') : '',
+    providerEnd: handsFree.open ? providerEnd : null,
     unconfirmed,
     micBlocked,
     fieldAsked,

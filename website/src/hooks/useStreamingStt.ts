@@ -9,6 +9,7 @@ import type { TranscriptParts } from '../lib/dictationText'
 import { i18nT } from '../i18n/t'
 import { MAX_TIMER_DELAY_MS } from '../utils/timerDelay'
 import { withBase } from '@/lib/basePath'
+import { voiceSessionSocket } from '../lib/duplexVoice'
 import { dispatchMcNotification, DICTATION_STOPPED_KIND } from './notificationEvent'
 
 /**
@@ -366,7 +367,9 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const query = opts?.endpoint === 'vad' ? '?endpoint=vad' : ''
-    const ws = new WebSocket(`${proto}//${window.location.host}/api/ws/stt${query}`)
+    const url = `${proto}//${window.location.host}/api/ws/stt${query}`
+    // A hands-free session may run over the duplex provider the owner picked.
+    const ws = opts?.endpoint === 'vad' ? voiceSessionSocket(url) : new WebSocket(url)
     ws.binaryType = 'arraybuffer'
     wsRef.current = ws
     /** The asker gave the start up during a later wait: what it built goes as
@@ -391,6 +394,12 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     // Setup may fail before the audio module finishes loading.
     void readyPromise.catch(() => {})
 
+    /** The recognizer listens: false again once a duplex provider went, until
+     *  the recognizer that takes over is `ready` (`lib/duplexVoice.ts`). */
+    let serverReady = false
+    /** Send what the capture kept and go on live; null until it records. */
+    let goLive: (() => void) | null = null
+    let holdAgain = () => {}
     let lastPartial = ''
     let reportedError = false
     cutRef.current = () => {
@@ -415,7 +424,13 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           onDownloadRef.current?.(null)
           prepareAnnouncedRef.current = false
           prepareTimeoutRef.current = PREPARE_TIMEOUT_FALLBACK_MS
+          serverReady = true
           resolveReady()
+          goLive?.()
+        }
+        else if (msg.type === 'hold') {
+          serverReady = false
+          holdAgain()
         }
         else if (msg.type === 'partial') {
           const text = msg.text || ''
@@ -651,8 +666,14 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
 
     // Startup ends when capture starts; preparation and final decoding have
     // their own states so the composer owns the mic while the model loads.
-    void readyPromise.then(() => {
-      if (session.cancelled || sessionRef.current !== session || wsRef.current !== ws) return false
+    holdAgain = () => {
+      ready = false
+      readyRef.current = false
+      // A capture that stopped just before waits for the new recognizer too.
+      if (captureStoppedRef.current && pendingStopTimerRef.current === null) armPreReadyWait(ws)
+    }
+    const live = () => {
+      if (session.cancelled || sessionRef.current !== session || wsRef.current !== ws) return
       if (ws.readyState === WebSocket.OPEN) {
         for (const chunk of buffer) {
           try { ws.send(chunk) } catch { break }
@@ -669,6 +690,10 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
         if (ws.readyState === WebSocket.OPEN) commitStop(ws)
         else cleanup()
       }
+    }
+    void readyPromise.then(() => {
+      goLive = live
+      if (serverReady) live()
     }).catch(() => { /* onclose delivers the transcript and owns teardown */ })
     return true
   }, [cleanup, commitStop, sampleRef, stop, armPreReadyWait, setDraining])

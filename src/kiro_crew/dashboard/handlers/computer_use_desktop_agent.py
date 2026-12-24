@@ -28,7 +28,10 @@ permission guide reads one more:
   logged or audited, and every failure answers ``none``;
 * ``GET .../settings-window`` (``desktop_agent.settings_window``): System Settings'
   window frame for the permission guide, in
-  :mod:`kiro_crew.dashboard.handlers.computer_use_settings_window`.
+  :mod:`kiro_crew.dashboard.handlers.computer_use_settings_window`;
+* ``GET .../voice`` (a WebSocket) and ``GET``/``PUT .../voice-provider``: the duplex voice
+  session and the provider the owner picked for it, in
+  :mod:`kiro_crew.dashboard.handlers.desktop_agent_voice`.
 
 Every route answers only the machine owner's own dashboard session: the Computer Use
 shim's internal credential is refused, then an app token, then anyone the owner gate
@@ -36,7 +39,7 @@ refuses (a Shared Crew teammate is refused by path in
 ``shared_crew.teammate_access``). Off macOS each answers 404.
 
 Ask Kiro Crew is a feature preview (:data:`PREVIEW_NAME`), off by default. While it is
-off or cannot be read, summon, ask and addressed answer 409 ``desktop_agent_off``, so
+off or cannot be read, summon, ask, addressed and voice answer 409 ``desktop_agent_off``, so
 no run starts. The other routes still answer: a run that was going keeps its Pause,
 Resume and Stop until it ends, and the State carries ``preview``, which the desktop app
 reads to decide whether it offers the panel at all.
@@ -75,11 +78,13 @@ OP_PAUSE = "desktop_agent.pause"
 OP_RESUME = "desktop_agent.resume"
 OP_PANEL_INPUT = "desktop_agent.panel_input"
 OP_ADDRESSED = "desktop_agent.addressed"
+OP_VOICE = "desktop_agent.voice"
+OP_VOICE_PROVIDER = "desktop_agent.voice_provider"
 
 #: The feature preview's name under ``dashboard.feature_previews``.
 PREVIEW_NAME = "ask_kiro_crew"
 #: What starts or feeds a new request: refused while the preview is off.
-NEW_ASK_OPS = frozenset({OP_SUMMON, OP_ASK, OP_ADDRESSED})
+NEW_ASK_OPS = frozenset({OP_SUMMON, OP_ASK, OP_ADDRESSED, OP_VOICE})
 
 STATE_EVENT = "desktop_agent_state"
 REASON_NOT_MACOS = "not_macos"
@@ -151,6 +156,8 @@ class Facts:
     screenshots: bool = False
     speak_replies: bool = False
     preview: bool = False
+    #: The owner picked a duplex voice provider that this edition registers.
+    duplex_voice: bool = False
 
 
 def preview_on() -> bool:
@@ -175,6 +182,14 @@ async def _preview_admits() -> bool:
     return await asyncio.to_thread(preview_on)
 
 
+def duplex_voice_picked() -> Any:
+    """BLOCKING. The registered duplex voice provider the owner picked, or ``None``."""
+    from kiro_crew import speech_providers
+    from kiro_crew.computer_use.desktop_agent import voice_choice
+
+    return speech_providers.duplex_provider(voice_choice.chosen())
+
+
 def read_facts() -> Facts:
     """BLOCKING. The keystone's two switches and the panel's settings. Never raises.
 
@@ -195,6 +210,7 @@ def read_facts() -> Facts:
         screenshots=shots,
         speak_replies=_speak_replies(),
         preview=preview_on(),
+        duplex_voice=duplex_voice_picked() is not None,
     )
 
 
@@ -261,6 +277,7 @@ class DesktopAgent:
             "screenshots": facts.screenshots,
             "speak_replies": facts.speak_replies,
             "preview": facts.preview,
+            "duplex_voice": facts.duplex_voice,
             "slot": str(getattr(slot, "key", "") or "") if slot is not None else "",
             "session_key": _session_key(slot) if slot is not None else "",
             "run": self.hold.snapshot().as_payload(),
@@ -442,13 +459,17 @@ def bind_desktop_agent(app: web.Application, *, is_macos: Callable[[], bool] = _
 
 
 def computer_use_turned_off() -> None:
-    """Computer Use was turned off: a running or paused run is stopped. Never raises."""
+    """On the loop. Computer Use was turned off: a running or paused run is stopped, and an
+    open voice session ends. Never raises."""
     try:
         from kiro_crew.computer_use.desktop_agent import hold
 
         hold.get_hold().computer_use_off()
     except Exception:
         logger.debug("desktop agent stop on Computer Use off failed", exc_info=True)
+    from kiro_crew.dashboard.handlers.desktop_agent_voice import end_open_sessions
+
+    end_open_sessions()
 
 
 # ── the gate ──

@@ -23686,6 +23686,8 @@
       "answer_not_sent": "Yanıtınız iletilemedi. Yeniden yanıtlayın.",
       "stop_listening": "Dinlemeyi durdurun",
       "stop_voice": "Okumayı durdur",
+      "live_voice_failed": "Canlı ses başarısız oldu. Ses ayarlarınız kullanılıyor.",
+      "live_voice_stopped": "Canlı ses durdu. Ses ayarlarınız kullanılıyor.",
       "listening_ended": "Dinleme durdu",
       "status_speaking": "Sesli okunuyor",
       "voice_failed": "Sesli giriş başarısız oldu"
@@ -23725,6 +23727,9 @@
       "screenshots_tip": "Bu kapalıyken “{{productName}} uygulamasına sorun”, “Ekran görüntüleri ekle” açık olsa bile ekran görüntüsü göndermez",
       "speak_replies": "Yanıtları sesli oku",
       "save_failed": "Kaydedilemedi. Yeniden deneyin.",
+      "live_voice": "Canlı ses",
+      "live_voice_hears": "Sesli oturum açıkken {{provider}} mikrofonu duyar; yanıt okunurken ve başkaları konuşurken de.",
+      "live_voice_unread": "Canlı ses yüklenemedi",
       "state_failed": "Aşağıdaki ayarlar yüklenemedi"
     },
     "permissions": {

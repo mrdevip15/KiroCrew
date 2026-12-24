@@ -61,6 +61,7 @@ import { useAppSelector } from '../../store'
 import type { ComposerVoice } from '../../chat-core/composer/useComposerVoice'
 import { getProductName } from '../../i18n'
 import { lastHeard, onReplyPlayed, playedSince } from '../../lib/spokenLines'
+import { beginVoiceSession, duplexLive, onProviderLost } from '../../lib/duplexVoice'
 import { stopSpeaking } from '../chat/speakReply'
 import {
   addressee,
@@ -438,6 +439,9 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     hostRef.current.voice.disarmForSend()
   }, [clearRollTimer])
 
+  /** A duplex provider reads a reply on this capture's socket: a roll now would change its voice. */
+  const readsHere = useCallback(() => duplexLive() && playingRef.current, [])
+
   /** The capture's age passed `ROLL_AFTER_MS`: roll now if no utterance is in
    *  progress (`inProgress`), else at its end (`onEndpoint`), looking again
    *  every `SOUND_WITHOUT_WORDS_MS` for a sound that ended with no words, until
@@ -446,10 +450,10 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     rollTimer.current = null
     const h = hostRef.current
     const now = Date.now()
-    if (!inProgress(now) && h.textRef.current === base.current) roll()
+    if (!inProgress(now) && !readsHere() && h.textRef.current === base.current) roll()
     else if (now - captureSince.current >= ROLL_LATEST_MS) roll(false)
     else rollTimer.current = setTimeout(rollWhenQuiet, Math.min(SOUND_WITHOUT_WORDS_MS, captureSince.current + ROLL_LATEST_MS - now))
-  }, [roll, inProgress])
+  }, [roll, inProgress, readsHere])
 
   const openSession = useCallback(() => {
     if (!hostRef.current.available) return
@@ -460,6 +464,7 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     // The follow-up windows open only while a session is open, and its close
     // forgets them, so a new session starts with none.
     openRef.current = true
+    beginVoiceSession()
     generation.current += 1
     barge.current = new BargeIn()
     refusals.current = 0
@@ -652,14 +657,29 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     // An utterance already going, or the one this endpoint says began, waits
     // for its own end to roll (`rollWhenQuiet`). It is asked after the mark is
     // set and `speech.ended` ran above, so it reads this endpoint's.
-    if (now - captureSince.current >= ROLL_AFTER_MS && !inProgress(now)) roll()
+    if (now - captureSince.current >= ROLL_AFTER_MS && !inProgress(now) && !readsHere()) roll()
     else if (!h.voice.cutUtterance()) {
       // No stream to cut: the capture ends, and the next one starts once it drained.
       rolling.current = true
       h.voice.disarmForSend()
     }
     judge(words, at, early)
-  }, [restoreField, clearBargeTimer, roll, judge, inProgress])
+  }, [restoreField, clearBargeTimer, roll, judge, inProgress, readsHere])
+
+  /** The duplex provider went before this utterance ended, and the recognizer that goes on
+   *  has not heard it: its words leave the field and are kept for a press, so they never
+   *  join what is said next, and that begins a transcript of its own. */
+  useEffect(() => onProviderLost(() => {
+    if (!openRef.current) return
+    const now = Date.now()
+    const at = speech.current.at(now)
+    begunBefore.current = false
+    const words = restoreField()
+    speech.current.ended(now, at)
+    clearBargeTimer()
+    hostRef.current.voice.cutUtterance()
+    if (tokens(words).length > 0) hold(words)
+  }), [restoreField, clearBargeTimer, hold])
 
   /** Words a send did not deliver come back: into the field now when no
    *  utterance is in progress, else at its end (or when the session closes).

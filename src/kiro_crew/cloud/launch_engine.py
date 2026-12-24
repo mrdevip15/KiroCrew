@@ -55,13 +55,11 @@ def _end_deploy_on_cancel(
 
     ``aws cloudformation deploy`` blocks until the stack is healthy, minutes after
     the owner cancelled, and the launch acts on a cancel only once ``provision``
-    returns. Once *cancelled* answers True, the watch ends the processes under the
-    deploy, each pinned to its start identity, and then the deploy itself: the
-    sandbox launcher forks the CLI, and that child holds the pipes ``run_aws``
-    reads until they close. The deploy then fails at once, so the launch's cancel
-    path deletes the stack while AWS is still creating it. The watch runs until
-    stopped, so each later spawn the sink is handed (``run_aws`` starting a refused
-    launch once more) is ended too.
+    returns. Once *cancelled* answers True, the watch ends the deploy and every
+    process under it: a CLI child (of the Linux sandbox launcher, or of ``cmd.exe``
+    for ``aws.cmd``) holds the pipes ``run_aws`` reads. The deploy then fails at once,
+    so the cancel path deletes the stack while AWS is still creating it. The watch runs
+    until stopped, so a later spawn (a refused launch started again) is ended too.
     """
     procs: list[subprocess.Popen[Any]] = []
     stop = threading.Event()
@@ -71,12 +69,11 @@ def _end_deploy_on_cancel(
             proc = procs[-1] if procs else None
             if proc is None or proc.poll() is not None or not cancelled():
                 continue
-            # Listed before the launcher dies: its children would lose the link to it.
-            tree = reversed(platform_compat.process_descendants(proc.pid))
-            platform_compat.terminate_pids_pinned(
-                [(pid, platform_compat.get_process_start_id(pid) or "") for pid in tree]
-            )
-            proc.kill()
+            if platform_compat.IS_POSIX:
+                # The sandbox launcher last: only it reaps the CLI it forked.
+                platform_compat.terminate_popen_tree_pinned(proc, child_last=True)
+            else:
+                platform_compat.kill_popen_tree(proc)
 
     threading.Thread(target=watch, name="launch-deploy-cancel", daemon=True).start()
     return procs.append, stop.set

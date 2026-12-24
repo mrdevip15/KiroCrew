@@ -8,16 +8,20 @@ scripted, so every ordering below is set by the test, never by a sleep.
 
 from __future__ import annotations
 
+import errno
+import os
+import subprocess
+import sys
 import threading
 from types import SimpleNamespace
 from typing import Any, Callable
 
 import pytest
 
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew.cloud import launch_engine as le
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 CREATING = [{"resource": "Instance", "status": "CREATE_IN_PROGRESS"}]
 CREATED = CREATING + [{"resource": "Instance", "status": "CREATE_COMPLETE"}]
@@ -35,7 +39,10 @@ def engine(monkeypatch):
     # waits on a signal the fakes raise, never on how many polls ran.
     monkeypatch.setattr(le, "_PROGRESS_POLL_S", 0.001)  # flake-ok: poll interval, not a barrier
     monkeypatch.setattr(le.sizes, "get_tier", lambda k: SimpleNamespace(key=k))
-    return le.RealLaunchEngine()
+    yield le.RealLaunchEngine()
+    # A cancel watch can still be ending its deploy when provision returns. Left running,
+    # it would call the stop helpers the next test patches.
+    wait_until(lambda: all(t.name != "launch-deploy-cancel" for t in threading.enumerate()))
 
 
 class _Reports:
@@ -195,46 +202,53 @@ def test_without_on_progress_nothing_polls(engine, tag, monkeypatch):
     assert _poller(tag) is None
 
 
-class _DeployProc:
-    """Stands in for the deploy's ``Popen``: running until it is killed."""
+@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="POSIX: a head that forks")
+@pytest.mark.parametrize("pidfd", [True, False], ids=["pidfd", "no-pidfd"])
+def test_a_cancel_ends_the_cli_that_holds_the_deploys_pipes(
+    engine, tag, monkeypatch, tmp_path, pidfd
+):
+    """The head forks a child that holds its pipes and waits, as the sandbox launcher does."""
+    monkeypatch.setattr(le, "_CANCEL_POLL_S", 0.001)  # flake-ok: poll interval
+    if not pidfd:
 
-    pid = 40001
+        def refused(_pid: int) -> int:
+            raise OSError(errno.ENOSYS, "pidfd_open is refused on this host")
 
-    def __init__(self, events: list) -> None:
-        self.killed = threading.Event()
-        self._events = events
+        monkeypatch.setattr(_process_group_supervisor, "_pidfd_open", refused)
+    cancel, rc = threading.Event(), []
 
-    def poll(self) -> int | None:
-        return -9 if self.killed.is_set() else None
+    # This interpreter for both processes, so nothing is looked up on the host's PATH.
+    head = (
+        "import os, sys\n"
+        "if os.fork() == 0:\n    os.read(0, 1)\n    os._exit(0)\n"
+        "open('forked', 'w').close()\n"
+        "sys.exit(1 if os.WIFSIGNALED(os.wait()[1]) else 0)\n"
+    )
+    # A share of the wait budget: this wait and the cleanup's fit the test's timeout.
+    bound = default_timeout() / 4
 
-    def kill(self) -> None:
-        self._events.append("kill the deploy")
-        self.killed.set()
-
-
-def test_a_cancel_ends_the_blocked_deploy_and_the_cli_under_it(engine, tag, monkeypatch):
-    # raising=False: without the watch this test fails by assertion, not AttributeError.
-    monkeypatch.setattr(le, "_CANCEL_POLL_S", 0.001, raising=False)  # flake-ok: poll interval
-    events: list = []
-    proc, cli, cancel = _DeployProc(events), 40002, threading.Event()
-
-    def descendants(pid: int) -> list:
-        events.append("list the tree")
-        return [cli] if pid == proc.pid else []
-
-    def terminate(targets: list, **_kw: Any) -> int:
-        events.append(("end", targets))
-        return len(targets)
-
-    monkeypatch.setattr(platform_compat, "process_descendants", descendants)
-    monkeypatch.setattr(platform_compat, "get_process_start_id", lambda pid: f"start-{pid}")
-    monkeypatch.setattr(platform_compat, "terminate_pids_pinned", terminate)
-
-    def deploy(*, proc_sink: Any = None, **_kw: Any) -> SimpleNamespace:
-        if proc_sink is not None:
-            proc_sink(proc)
-        cancel.set()  # the owner cancels while the deploy waits on the stack
-        wait_until(proc.killed.is_set, describe=lambda: events)
+    def deploy(*, proc_sink: Any, **_kw: Any) -> SimpleNamespace:
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, "rb") as stdin, os.fdopen(write_fd, "wb") as lifeline:
+            proc = subprocess.Popen(
+                [sys.executable, "-I", "-S", "-c", head],
+                stdin=stdin,
+                stdout=subprocess.PIPE,
+                cwd=tmp_path,
+                start_new_session=True,
+            )
+            try:
+                wait_until((tmp_path / "forked").exists, describe=proc.poll)
+                proc_sink(proc)
+                cancel.set()  # the owner cancels while the deploy waits on the stack
+                # Returns once the pipe closes, so only once the child is gone too.
+                proc.communicate(None, bound)
+                rc.append(proc.returncode)
+            finally:
+                # Ends a surviving child by EOF, and so the head: no pid is signalled,
+                # because a reaped one may already name another process.
+                lifeline.close()
+                proc.communicate(None, bound)
         raise RuntimeError("aws cloudformation deploy was killed")
 
     monkeypatch.setattr(le.ec2, "deploy", deploy)
@@ -242,25 +256,45 @@ def test_a_cancel_ends_the_blocked_deploy_and_the_cli_under_it(engine, tag, monk
         engine.provision(
             tag=tag, size_key="balanced", profile="", region="us-east-1", cancelled=cancel.is_set
         )
-    # The CLI the sandbox launcher forked holds the deploy's pipes: it is listed while
-    # the launcher lives, ended by its start identity, and then the launcher is killed.
-    assert events == ["list the tree", ("end", [(cli, f"start-{cli}")]), "kill the deploy"]
+    assert rc == [1], "the head did not reap the ended child and then exit by itself"
 
 
-def test_a_cancel_also_ends_a_deploy_started_after_it_ended_one(engine, tag, monkeypatch):
+class _DeployProc:
+    """Stands in for the deploy's ``Popen``: running until its tree is ended."""
+
+    pid = UNALLOCATABLE_PID
+
+    def __init__(self) -> None:
+        self.killed = threading.Event()
+
+    def poll(self) -> int | None:
+        return -9 if self.killed.is_set() else None
+
+    def kill(self) -> None:
+        self.killed.set()
+
+
+@pytest.mark.parametrize(
+    ("posix", "helper"), [(True, "terminate_popen_tree_pinned"), (False, "kill_popen_tree")]
+)
+def test_a_cancel_ends_the_tree_of_each_deploy_the_sink_is_handed(
+    engine, tag, monkeypatch, posix, helper
+):
     """``run_aws`` starts a launch a config save refused once more, on the same sink."""
     monkeypatch.setattr(le, "_CANCEL_POLL_S", 0.001)  # flake-ok: poll interval
+    monkeypatch.setattr(platform_compat, "IS_POSIX", posix)
     events: list = []
-    first, again, cancel = _DeployProc(events), _DeployProc(events), threading.Event()
-    again.pid = UNALLOCATABLE_PID
+    first, again, cancel = _DeployProc(), _DeployProc(), threading.Event()
 
-    def descendants(pid: int) -> list:
-        events.append(("list the tree", pid))
-        return []
+    def ends_with(name: str) -> Callable[..., None]:
+        def end(proc: _DeployProc, **_kw: Any) -> None:
+            events.append((name, proc))
+            proc.kill()
 
-    monkeypatch.setattr(platform_compat, "process_descendants", descendants)
-    monkeypatch.setattr(platform_compat, "get_process_start_id", lambda pid: f"start-{pid}")
-    monkeypatch.setattr(platform_compat, "terminate_pids_pinned", lambda targets, **_kw: 0)
+        return end
+
+    for name in ("terminate_popen_tree_pinned", "kill_popen_tree"):
+        monkeypatch.setattr(platform_compat, name, ends_with(name))
 
     def deploy(*, proc_sink: Any = None, **_kw: Any) -> SimpleNamespace:
         proc_sink(first)
@@ -275,9 +309,4 @@ def test_a_cancel_also_ends_a_deploy_started_after_it_ended_one(engine, tag, mon
         engine.provision(
             tag=tag, size_key="balanced", profile="", region="us-east-1", cancelled=cancel.is_set
         )
-    assert events == [
-        ("list the tree", first.pid),
-        "kill the deploy",
-        ("list the tree", again.pid),
-        "kill the deploy",
-    ]
+    assert events == [(helper, first), (helper, again)]

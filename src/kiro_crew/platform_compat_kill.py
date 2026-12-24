@@ -791,7 +791,9 @@ def _signal_pinned_pid(pid: int, start_id: str, sig: int) -> None:
         kill_pid(pid, sig)
 
 
-def terminate_popen_tree_pinned(proc: subprocess.Popen[Any], *, grace_secs: float = 5) -> None:
+def terminate_popen_tree_pinned(
+    proc: subprocess.Popen[Any], *, grace_secs: float = 5, child_last: bool = False
+) -> None:
     """SIGTERM a POSIX ``Popen`` child and the descendants it has now; SIGKILL the survivors.
 
     For a child that shares the caller's process group, where :func:`kill_popen_tree`'s
@@ -809,6 +811,10 @@ def terminate_popen_tree_pinned(proc: subprocess.Popen[Any], *, grace_secs: floa
     raises stops the direct child alone, as a plain ``terminate()``/``kill()``
     would. Raises what ``Popen.wait`` raises. POSIX only; a Windows caller uses
     :func:`kill_popen_tree`.
+
+    *child_last* is for a launcher that waits on its own child and then exits: while it
+    has descendants it gets no ``terminate()``, so it can reap them (an orphan stays a
+    zombie where PID 1 does not reap) and exit by itself within the same grace.
     """
     poll_secs = 0.05  # how often the grace re-reads the descendants' start ids
     try:
@@ -817,7 +823,8 @@ def terminate_popen_tree_pinned(proc: subprocess.Popen[Any], *, grace_secs: floa
         descendants = None
     deadline = time.monotonic() + grace_secs
     wait_secs = grace_secs
-    proc.terminate()
+    if not (child_last and descendants):
+        proc.terminate()
     if descendants and IS_LINUX:
         # Leaf first, as that helper takes them; it waits only while one survives,
         # and what it waited is taken off the child's own grace.

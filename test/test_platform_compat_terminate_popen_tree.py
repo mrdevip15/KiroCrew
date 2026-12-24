@@ -113,6 +113,21 @@ def test_the_child_and_its_descendants_get_sigterm_then_the_survivors_sigkill(mo
     assert sum(clock.sleeps) == pytest.approx(GRACE), "a survivor is given the whole grace"
 
 
+@pytest.mark.parametrize("descendants", [[(SERVER, "s2")], []], ids=["launcher", "no-child"])
+def test_child_last_leaves_a_launcher_to_exit_after_its_descendants(monkeypatch, descendants):
+    tree = _tree(monkeypatch, descendants, ends_on_term={SERVER})
+    clock = ManualClock()
+    clock.install(monkeypatch, platform_compat_kill)
+    proc = _proc()
+
+    platform_compat.terminate_popen_tree_pinned(proc, child_last=True)
+
+    assert proc.terminate.call_count == (0 if descendants else 1)
+    proc.wait.assert_called_once()
+    proc.kill.assert_not_called()
+    assert tree.signals == [(pid, SIGTERM) for pid, _start_id in descendants]
+
+
 def test_a_pid_recycled_after_the_read_is_never_signalled(monkeypatch):
     tree = _tree(monkeypatch, [(LAUNCHER, "s1"), (SERVER, "s2")], ends_on_term={LAUNCHER})
     tree.alive[SERVER] = "s2-recycled"

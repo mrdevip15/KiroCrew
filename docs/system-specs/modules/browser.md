@@ -419,6 +419,17 @@ child only, never its descendants, and carries no command line or path.
 
 A snap-packaged Chromium is skipped: snap confinement breaks the debugging port.
 
+On Linux the user-data directory follows the binary found: Chromium reads `chromium`,
+every other reads `google-chrome`. A link goes by the name nearest the program that
+tells the product: the program's own, its folder's (`/usr/lib/chromium/chrome`), then
+each link's on the way back. Neither reads the other's, so "Your Chrome" never
+attaches to the other product. It is looked for
+under `$CHROME_CONFIG_HOME`, then `$XDG_CONFIG_HOME` (each only when absolute), then
+`~/.config`. Each that exists is checked in that order, and the first with a live
+debugging port that may be attached is used. `~/.config` stays in the list when a
+variable is set because the variables are the gateway's own, and a browser started
+from the desktop may not carry them.
+
 **Old libcups: the headless shell.** The full Chrome for Testing build links
 `libcups.so.2` and binds every symbol at load, so on a Linux host whose libcups
 lacks `ippValidateAttributes`, `cupsFindDestDefault`, `cupsFindDestSupported` or

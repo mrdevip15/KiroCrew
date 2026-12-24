@@ -423,6 +423,7 @@ class SecurityEventLog:
             try:
                 self._flush_with_retry(batch)
             except Exception:
+                self._drop_streak = True
                 logger.warning("SEL writer batch failed for %d events", len(batch), exc_info=True)
             finally:
                 self._decr_pending(len(batch))
@@ -815,6 +816,7 @@ class SecurityEventLog:
             # and the liveness heartbeat is not (no-blocking-call-on-event-loop).
             # Critical writes never take this branch; they fail closed above.
             if _on_event_loop():
+                self._drop_streak = True  # the writer's next batch that lands clears it
                 logger.warning(
                     "SEL writer enqueue failed on the event loop; "
                     "dropping non-critical event",
@@ -822,7 +824,8 @@ class SecurityEventLog:
                 )
                 return
             logger.warning("SEL writer enqueue failed; writing synchronously", exc_info=True)
-            self._flush_batch([event])
+            if self._flush_batch([event]) is not None:
+                self._drop_streak = True
 
     def log_tool_invocation(
         self,

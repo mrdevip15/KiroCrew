@@ -186,6 +186,8 @@ def test_reads_skip_a_segment_whose_rollback_is_pending(monkeypatch):
     _leave_failed_roll(handle, target, monkeypatch)
     assert [e.seq for e in handle.iter_from(1)] == [1]
     assert handle.get(2) is None
+    assert lg.CrewLog.open(lg.KIND_SESSION, SESSION).last_seq == 1
+    assert [e.seq for e, _ in handle.tail_records(5)] == [1]
 
 
 def test_directory_sync_failure_removes_segment_before_retry(monkeypatch):

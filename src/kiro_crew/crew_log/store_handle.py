@@ -105,6 +105,11 @@ if TYPE_CHECKING:
     from kiro_crew.crew_log.store_segment_reads import ConsumedSpan
 
 
+def _readable_segments(kind: str, unit_id: str) -> list[Path]:
+    """The unit's nonempty segments, minus a rolled one whose failed publish awaits removal."""
+    return [p for p in segment_paths(kind, unit_id) if _has_content(p) and not _rollback_pending(p)]
+
+
 class CrewLog:
     """One unit's append-only crew log.
 
@@ -350,7 +355,7 @@ class CrewLog:
         # Opening a missing unit must not create its directory or lock file.
         if lock.parent.is_dir():
             with _open_lock(lock):
-                segments = [p for p in segment_paths(kind, unit_id) if _has_content(p)]
+                segments = _readable_segments(kind, unit_id)
                 if segments:
                     path = segments[-1]
                     tail = _scan_tail(path)
@@ -1169,12 +1174,7 @@ class CrewLog:
         if not lock.parent.is_dir():
             return [], None
         with _open_lock(lock):
-            # A rolled segment whose failed publish awaits its removal is not history yet.
-            paths = [
-                p
-                for p in segment_paths(self._kind, self._id)
-                if _has_content(p) and not _rollback_pending(p)
-            ]
+            paths = _readable_segments(self._kind, self._id)
             while paths:
                 try:
                     return paths, paths[-1].stat().st_size
@@ -1371,7 +1371,10 @@ class CrewLog:
         from kiro_crew.crew_log import read_budget
 
         with _open_lock(_lock_path(self._kind, self._id)):
-            path = self._follow_newest()
+            readable = _readable_segments(self._kind, self._id)
+            if not readable:
+                return ()
+            path = readable[-1]
             tail = _scan_tail(path)
             if tail.empty or tail.torn_offset is not None or tail.needs_newline:
                 return ()

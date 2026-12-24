@@ -575,7 +575,7 @@ paths:
         an argument or the URL is shown as [REDACTED], but one in a plain argument cannot be recognized, so a secret
         belongs in env or headers. 409 bot_file_required when the Bot shares an agent template and has no agent file
         of its own. 409 invalid_spec when
-        that file is not a valid agent, the safe read refuses it (a link, a hard link, over the size limit), or a server''s autoApprove in it is not a list of tool names. 503 capabilities_unavailable when the disk fails the read. The host owner''s credential is required; authenticated remote access is allowed. Shared Crew teammates,
+        that file is not a valid agent, the safe read refuses it (a link, broken or not, a hard link, over the size limit), or a server''s autoApprove in it is not a list of tool names. 503 capabilities_unavailable when the disk fails the read of that file, or of the agent file every Bot''s workers share; the message says which. The host owner''s credential is required; authenticated remote access is allowed. Shared Crew teammates,
         app tokens and loopback internal callers receive 403 owner_only.'
   /v1/crew/owner/bots/{slug}/mcp-servers/{server}:
     get:
@@ -644,7 +644,7 @@ paths:
       description: Proposed amendment, 2026-12-23. One row of GET /v1/crew/owner/bots/{slug}/mcp-servers. 404 not_found
         when the Bot's file adds no server of that name. 409 bot_file_required when the Bot shares an agent template
         and has no agent file of its own. 409 invalid_spec when
-        that file is not a valid agent, the safe read refuses it (a link, a hard link, over the size limit), or a server's autoApprove in it is not a list of tool names. 503 capabilities_unavailable when the disk fails the read. The host owner's credential is required; authenticated remote access is allowed.
+        that file is not a valid agent, the safe read refuses it (a link, broken or not, a hard link, over the size limit), or a server's autoApprove in it is not a list of tool names. 503 capabilities_unavailable when the disk fails the read of that file, or of the agent file every Bot's workers share; the message says which. The host owner's credential is required; authenticated remote access is allowed.
         Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
   /v1/crew/owner/bots/{slug}/goals:
     get:

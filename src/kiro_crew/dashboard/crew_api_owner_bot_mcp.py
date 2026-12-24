@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import stat
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Final
 
@@ -41,6 +42,13 @@ READ_OPERATION: Final = "crew_api.owner_bots.mcp_servers.read"
 #: What a read shows in place of an argument or a URL that holds a credential.
 MASK: Final = "[REDACTED]"
 
+#: Each 503's text names the file the read could not use, and nothing more.
+_UNREAD_BOT_FILE: Final = "the Bot's agent file could not be read"
+_UNREAD_WORKER_FILE: Final = (
+    "the agent file every Bot's workers share could not be read; the Bot's own file is not at fault"
+)
+_UNREAD_OTHER: Final = "the Bot's MCP servers could not be read"
+
 
 class _Refused(Exception):
     """A refusal of the request, with the contract's code. Never carries a value."""
@@ -64,6 +72,26 @@ def _require_approval_lists(spec: Mapping[str, Any]) -> None:
             raise CapabilityError("invalid_spec")
 
 
+def _bound_to_a_link(bot: str) -> bool:
+    """Whether *bot* is bound to its own file and a link, broken or not, stands at its name.
+
+    That is a file the owner must fix, not a Bot without one. The link is looked at,
+    never followed.
+    """
+    from kiro_crew import platform_compat
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.mate_config import mate_config_path
+
+    try:
+        binding = KiroCrewConfig.load().agents.get(bot)
+    except Exception:
+        return False
+    if binding is None or getattr(binding, "kiro_agent", "") != bot:
+        return False
+    found = platform_compat.stat_unless_absent(mate_config_path(bot), follow_symlinks=False)
+    return found is not None and stat.S_ISLNK(found.st_mode)
+
+
 class _File:
     """One read of a Bot's agent file: its spec, revision, rows and own servers. Blocking."""
 
@@ -74,6 +102,8 @@ class _File:
         from kiro_crew.mate_worker import MATE_WORKER_AGENT, _use_registered_app_launch_lines
 
         if not mate_capabilities.binding_is_mate(bot):
+            if _bound_to_a_link(bot):
+                raise CapabilityError("invalid_spec")
             raise _Refused(
                 409,
                 "bot_file_required",
@@ -85,15 +115,15 @@ class _File:
         except CapabilityError:
             if unread:
                 # The disk failed the read; the file itself was not refused.
-                raise OSError("the Bot's agent file could not be read") from None
+                raise _Refused(503, "capabilities_unavailable", _UNREAD_BOT_FILE) from None
             raise
         _require_approval_lists(self.spec)
         self.revision = mate_capabilities._revision(self.spec)
         self.rows = _rows(self.spec, {})
         try:
             base = agent_specs.load_agent_spec(mate_agents_dir(), MATE_WORKER_AGENT)
-        except agent_specs.AgentSpecUnreadable as exc:
-            raise OSError("the worker's agent file is unreadable") from exc
+        except agent_specs.AgentSpecUnreadable:
+            raise _Refused(503, "capabilities_unavailable", _UNREAD_WORKER_FILE) from None
         servers = base.get("mcpServers")
         #: The worker's own servers. One wins over an entry of the Bot's file with exactly its
         #: name (``mate_worker.worker_additions``); a name in another case is the file's own.
@@ -184,9 +214,7 @@ def _route(step: Step, operation: str) -> Callable[[Handler], Handler]:
         except (OSError, ValueError) as exc:
             # The error can quote the file, so only its type is logged.
             logger.warning("Bot MCP servers: %s failed: %s", operation, type(exc).__name__)
-            refused = _Refused(
-                503, "capabilities_unavailable", "the Bot's agent file could not be read"
-            )
+            refused = _Refused(503, "capabilities_unavailable", _UNREAD_OTHER)
         return _error(request, refused.status, refused.code, refused.message, refused.param)
 
     return lambda twin: _bot_twin(twin, operation, _run)

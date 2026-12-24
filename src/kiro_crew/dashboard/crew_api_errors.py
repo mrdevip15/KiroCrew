@@ -73,7 +73,11 @@ _CONTRACT_REFUSAL_PATHS = re.compile(
 
 
 def answers_refusals_in_contract_shape(path: str) -> bool:
-    """Whether a gate's refusal of *path* is written as a contract error."""
+    """Whether a gate's refusal of *path* is written as a contract error.
+
+    *path* is the path as sent, not decoded: a server name such as ``npm:@a/b`` is sent
+    as ``npm:@a%2Fb`` and stays one segment.
+    """
     return _CONTRACT_REFUSAL_PATHS.fullmatch(path) is not None or any(
         path == p or path.startswith(p + "/") for p in CONTRACT_REFUSAL_PREFIXES
     )

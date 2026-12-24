@@ -382,6 +382,7 @@ def test_a_file_that_is_not_an_agent_is_409_without_its_text(bot, caplog, method
 FAULT_STATUS = {
     "hardlink": (409, "invalid_spec"),
     "symlink": (409, "invalid_spec"),
+    "broken symlink": (409, "invalid_spec"),
     "not a file": (409, "bot_file_required"),
     "too large": (409, "invalid_spec"),
     "bad json": (409, "invalid_spec"),
@@ -404,6 +405,9 @@ def _break(bot, monkeypatch, fault: str) -> None:
         copy.write_bytes(path.read_bytes())
         path.unlink()
         path.symlink_to(copy)
+    elif fault == "broken symlink":
+        path.unlink()
+        path.symlink_to(path.parent / "missing.json")
     elif fault == "not a file":
         path.unlink()
         path.mkdir()
@@ -463,7 +467,103 @@ def test_each_failure_of_the_file_answers_its_code(bot, monkeypatch, fault, meth
     assert status == want, served
     if method == "GET":
         assert _code(served) == code, served
+        if want == 503:
+            assert served["error"]["message"] == bot_mcp._UNREAD_BOT_FILE
     assert opened.count(str(bot.path)) <= 1, opened
+
+
+@pytest.mark.parametrize("method,path", ENTRIES, ids=[f"{m}-{p.count('/')}" for m, p in ENTRIES])
+def test_an_unreadable_worker_template_is_named_and_not_blamed_on_the_bot(
+    bot, monkeypatch, method, path
+) -> None:
+    from kiro_crew.agent_sdk import agent_specs
+
+    def refuse(*_a, **_kw):
+        raise agent_specs.AgentSpecUnreadable("/secret/place/kiro_crew_mate_worker.json: bad")
+
+    bot.store(**EXISTING)
+    monkeypatch.setattr(agent_specs, "load_agent_spec", refuse)
+    status, served = bot.send(method, path)
+    assert status == 503, served
+    if method == "GET":
+        assert _code(served) == "capabilities_unavailable"
+        assert served["error"]["message"] == bot_mcp._UNREAD_WORKER_FILE
+        assert "/secret/place" not in json.dumps(served)
+
+
+#: Server names whose path segment a decoded path would split, or that are written escaped.
+ODD_NAMES = ["npm:@playwright%2Fmcp", "a%25b", "a.b", "..x", "a%20b", "%E5%B7%A5%E5%85%B7"]
+
+
+def _gated(middleware_for, path: str) -> tuple[int, Any]:
+    """*path* sent as written, through only the gate *middleware_for* installs."""
+    from aiohttp.test_utils import TestClient, TestServer
+
+    async def go() -> tuple[int, Any]:
+        app = web.Application()
+        middleware_for(app)
+
+        async def never(_request):
+            raise AssertionError("the gate let the request through")
+
+        app.router.add_route("*", "/{tail:.*}", never)
+        async with TestClient(TestServer(app)) as client:
+            # A write, which the prune gate holds; the lock holds every method.
+            r = await client.delete(path)
+            return r.status, await r.json()
+
+    return asyncio.run(go())
+
+
+def _prune_gate(monkeypatch):
+    from kiro_crew.dashboard import server
+
+    monkeypatch.setattr(
+        server,
+        "_CREWMATE_PRUNE_GATE_TIMEOUT_S",
+        0.01,  # flake-ok: the prune never settles in this test, so the budget always expires
+    )
+
+    class _State:
+        crewmate_prune_settled = asyncio.Event()
+
+    def install(app):
+        server._register_crewmate_prune_gate(app, _State())
+
+    return install, (503, "prune_in_progress")
+
+
+def _lts_gate(_monkeypatch):
+    from kiro_crew.dashboard import lts_gate_middleware as gate_mw
+    from kiro_crew.lts_gate import LtsGate
+
+    class _Watch:
+        def sync(self) -> None:
+            pass
+
+    gate = LtsGate(closed_for=())
+    gate.close("login_required")
+
+    def install(app):
+        app.middlewares.append(
+            gate_mw.make_lts_gate_middleware(
+                gate, _Watch(), admitted=gate_mw._AdmittedRequests(), spa_shell_handler=None
+            )
+        )
+
+    return install, (403, "lts_gate_closed")
+
+
+@pytest.mark.parametrize("gate", [_prune_gate, _lts_gate], ids=["prune", "lts"])
+@pytest.mark.parametrize("name", ODD_NAMES)
+def test_a_gate_before_the_routes_refuses_any_server_name_in_the_contract_shape(
+    monkeypatch, gate, name
+) -> None:
+    install, (want, code) = gate(monkeypatch)
+    status, served = _gated(install, ONE.format(slug="desk", server=name))
+    assert status == want, served
+    assert _code(served) == code, served
+    assert served["error"]["request_id"], served
 
 
 @pytest.mark.parametrize(

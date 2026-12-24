@@ -1925,10 +1925,13 @@ Bot's Capabilities page and writes nothing.
   it does not know as an unknown source.
 - **A bad file.** A server whose `autoApprove` is not a list of tool names makes the file
   409 `invalid_spec`, never a list of single letters. So does a file the safe read
-  refuses (a link, a hard link, a file over the size limit) or one that is not
-  an agent. A disk that fails the read (no permission, an I/O error, the file gone
-  mid-read) is 503 `capabilities_unavailable`. The answer comes from that one read:
-  nothing opens the file again to guess why.
+  refuses (a link, broken or not, a hard link, a file over the size limit) or one
+  that is not an agent. A disk that fails the read (no permission, an I/O error, the
+  file gone mid-read) is 503 `capabilities_unavailable`, and so is an unreadable
+  worker template, whose message says the Bot's own file is not at fault. The answer
+  comes from that one read: nothing opens the file again to guess why. The gates
+  that answer before routing (the sign-in lock, the prune hold) match the path as
+  sent, so a server name holding `%2F` still gets the contract's error body.
 - **Status.** `disabled`, or `not_checked`: no route tries a server, so an answer never
   says that one works, nor why one does not start.
 

@@ -26,11 +26,18 @@ from kiro_crew.crew_log.schema import (
 from kiro_crew.crew_log.store_paths import (
     _lock_path,
     _open_lock,
+    _segment_first_seq,
     logger,
     newest_segment,
+    oldest_segment,
     segment_path_for,
 )
-from kiro_crew.crew_log.store_segment_reads import _parses_to_object, _scan_tail
+from kiro_crew.crew_log.store_segment_reads import (
+    _check_segment_provenance,
+    _parses_to_object,
+    _read_header_line,
+    _scan_tail,
+)
 from kiro_crew.crew_log.store_segment_writes import _append_line, _settle_residue, _truncate
 from kiro_crew.jsonl_util import UnreadableRecord, strict_raw_records
 
@@ -405,6 +412,17 @@ def _closer_entries(tail: _OpenTail, first_seq: int) -> list[Entry]:
     return entries
 
 
+def _check_numbered_provenance(path: Path, kind: str, unit_id: str) -> None:
+    """Refuse to repair a numbered segment that is not this unit's own."""
+    if (_segment_first_seq(path) or 1) <= 1:
+        return
+    oldest = oldest_segment(path.parent)
+    raw = _read_header_line(oldest) if oldest is not None else None
+    version = (_parses_to_object(raw) or {}).get("version") if raw else None
+    if isinstance(version, int):
+        _check_segment_provenance(path, kind=kind, unit_id=unit_id, version=version)
+
+
 def _close_interrupted_tail(
     kind: str,
     unit_id: str,
@@ -461,6 +479,7 @@ def _close_interrupted_tail(
         _settle_residue(target)
         if tail.empty:
             return 0
+        _check_numbered_provenance(path, kind, unit_id)
         if tail.torn_offset is not None:
             _truncate(path, tail.torn_offset)
             tail = _scan_tail(path)

@@ -319,3 +319,15 @@ def test_repair_fails_when_the_pending_rollback_cannot_settle(monkeypatch):
     monkeypatch.setattr(store_segment_writes, "fsync_dir", _fail_sync)
     with pytest.raises((IndeterminateAppend, OSError)):
         _close_interrupted_tail(lg.KIND_SESSION, SESSION, handle.path)
+
+
+def test_repair_refuses_a_foreign_numbered_segment(monkeypatch):
+    handle = _full(monkeypatch)
+    _append(handle)
+    path = handle.path
+    header, entries = path.read_bytes().split(b"\n", 1)
+    path.write_bytes(json.dumps({**json.loads(header), "id": "other"}).encode() + b"\n" + entries)
+    before = path.read_bytes()
+    with _raises(lg.CODE_BAD_SEGMENT):
+        _close_interrupted_tail(lg.KIND_SESSION, SESSION, path)
+    assert path.read_bytes() == before

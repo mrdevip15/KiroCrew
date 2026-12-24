@@ -528,6 +528,10 @@ class CrewLog:
             return False
         # shortcut: rescan the full segment at each turn start while a child is open;
         # cache the outstanding IDs on the handle if repeated scans become costly.
+        from kiro_crew.crew_log import read_budget
+
+        first_seq = _segment_first_seq(path) or 1
+        read_budget.count_read(self._id, "roll", tail.last_seq - first_seq + 1, 0)
         outstanding: set[str] = set()
         for entry, _ in _iter_entries_located(path, contains=b'"subagent/'):
             agent_id = entry.data.get("agent_id")

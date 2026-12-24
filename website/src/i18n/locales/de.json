@@ -13897,6 +13897,7 @@
       "saved_switched_off": "Dieser Hook wird ausgeschaltet gespeichert — noch löst nichts diesen Auslöser aus.",
       "no_matcher_for_trigger": "Kein Filter: dieser Auslöser hat keine Ereignisdaten zum Filtern.",
       "saved_switched_off_never": "Dieser Hook wird ausgeschaltet gespeichert — dieser Auslöser löst nie von selbst aus.",
+      "scope_changed_hint": "Wo dieser Hook läuft, wurde in einem anderen Tab geändert, nachdem du ihn geöffnet hast, daher wurde nichts gespeichert. Deine Änderungen sind noch hier: Notiere sie, schließe dann dieses Formular und öffne den Hook erneut, um zu sehen, wo er jetzt läuft.",
       "on_but_nothing_fires": "Eingeschaltet, aber noch löst nichts diesen Auslöser aus.",
       "via_test": "über Test ausgeführt",
       "skills_only_for_prompt_hooks": "Skills werden nur bei UserPromptSubmit- oder AgentSpawn-Hooks geladen, die keinen Befehl ausführen.",

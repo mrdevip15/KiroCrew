@@ -1,6 +1,6 @@
 import { compareText, fmtList, fmtNumber } from '../i18n/format'
 import { Fragment, useCallback, useEffect, useState, useMemo, useRef } from 'react'
-import { useQuery, useMutation } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Anchor, ChevronDown, Link2, Loader2, Lock, MoreHorizontal, Pencil, Play } from 'lucide-react'
 import { api } from '../api/client'
 import type { ChatTag } from '../types'
@@ -291,21 +291,56 @@ function HookForm({ hook, bots, onSave, onCancel, focusScope, saving }: {
   // spaces is a change), kept as they opened. An edit sends only the fields that
   // differ: the server merges per key, so a tab opened before another tab or an
   // agent changed this hook does not put back the fields this tab never touched.
-  // An event, its matcher and its mode mean something only together, as do the bot
-  // and folder of the scope, so a change to one sends its group. An edit that
-  // changes nothing sends nothing.
+  // An event, its matcher and its mode mean something only together, so a change to
+  // one sends all three. The scope's bot and folder are set one at a time by the
+  // server, so each goes alone. An edit that changes nothing sends nothing.
   const shown: Partial<Hook> = { ...body, scope_folder: scopeFolder }
   const [opened] = useState(shown)
-  const save = () => {
-    if (saving) return
+  // The scope as stored when the form opened, and why a scope save was refused.
+  const [openedScope] = useState({ bot: hook?.scope_bot || '', folder: hook?.scope_folder || '' })
+  const [checking, setChecking] = useState(false)
+  const [refusal, setRefusal] = useState<string | null>(null)
+  const queryClient = useQueryClient()
+  // Cancel unmounts the form: a reread that lands afterwards belongs to an editor
+  // that has ended and must neither save nor close the one opened since.
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const save = async () => {
+    if (saving || checking) return
     if (!hook) { onSave(body); return }
     const keys = (Object.keys(shown) as (keyof Hook)[]).filter(k => JSON.stringify(shown[k]) !== JSON.stringify(opened[k])
       // Spaces only added around the folder it opened with are not a change; removing any is.
       && (k !== 'scope_folder' || body.scope_folder !== opened.scope_folder?.trim() || !shown.scope_folder?.includes(opened.scope_folder ?? '')))
-    for (const group of [['event', 'matcher', 'matcher_mode'], ['scope_bot', 'scope_folder']] as (keyof Hook)[][]) {
-      if (group.some(k => keys.includes(k))) keys.push(...group)
+    const trigger: (keyof Hook)[] = ['event', 'matcher', 'matcher_mode']
+    if (trigger.some(k => keys.includes(k))) keys.push(...trigger)
+    const data = Object.fromEntries(keys.map(k => [k, body[k]])) as Partial<Hook>
+    // One scope field sent alone, on a scope another tab changed, could clear what
+    // the other tab kept and widen the hook, so the hook is read again first and the
+    // save refused when its scope moved; the draft stays. shortcut: a change landing
+    // between this read and the update still goes through; closing that needs the
+    // server to compare the scope it holds.
+    if ('scope_bot' in data || 'scope_folder' in data) {
+      setChecking(true)
+      try {
+        const fresh = ((await api.hooks()) as { hooks?: Hook[] }).hooks || []
+        if (!mounted.current) return
+        const now = fresh.find(h => h.id === hook.id)
+        // The page's list takes the reread, so a reopen starts from the scope stored now.
+        if (now) queryClient.setQueryData(['hooks'], fresh)
+        if (!now || (now.scope_bot || '') !== openedScope.bot || (now.scope_folder || '') !== openedScope.folder) {
+          setRefusal(i18nT('pages.hooksPage.scope_changed_hint'))
+          return
+        }
+      } catch (e) {
+        if (!mounted.current) return
+        setRefusal(e instanceof Error ? e.message : String(e))
+        return
+      } finally {
+        setChecking(false)
+      }
     }
-    onSave(Object.fromEntries(keys.map(k => [k, body[k]])) as Partial<Hook>)
+    setRefusal(null)
+    onSave(data)
   }
 
   // Dynamic placeholder text per matcher mode
@@ -325,7 +360,7 @@ function HookForm({ hook, bots, onSave, onCancel, focusScope, saving }: {
       <div className="flex flex-col gap-3">
       {/* The fields are held while an update is in flight, so nothing typed then is
           dropped when it lands; Save stays focusable and refuses the press (busy). */}
-      <fieldset disabled={saving} className="flex flex-col gap-3 min-w-0">
+      <fieldset disabled={saving || checking} className="flex flex-col gap-3 min-w-0">
         <div className="flex gap-2 items-center flex-wrap">
           <Input placeholder={i18nT('pages.hooksPage.hook_name')} aria-label={i18nT('pages.hooksPage.hook_name')} value={name} onChange={e => setName(e.target.value)} />
           <SimpleSelect
@@ -513,8 +548,10 @@ function HookForm({ hook, bots, onSave, onCancel, focusScope, saving }: {
           </div>
         )}
       </fieldset>
+        {/* No hand-off: the form's unsaved edits stay here for the person to note. */}
+        {refusal && <ErrorNotice variant="inline" message={refusal} askAgent={false} onDismiss={() => setRefusal(null)} testId="hook-scope-refused" />}
         <div className="flex gap-2 items-center">
-          <SendBtn onClick={save} busy={saving}>{i18nT('pages.hooksPage.save')}</SendBtn>
+          <SendBtn onClick={save} busy={saving || checking}>{i18nT('pages.hooksPage.save')}</SendBtn>
           <Btn onClick={onCancel} className="h-9 px-4 text-sm font-semibold rounded-lg">{i18nT('pages.hooksPage.cancel')}</Btn>
         </div>
       </div>
@@ -616,7 +653,24 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
 
   const mutOpts = { onSuccess: () => refresh(), onError: (e: Error) => e }
   const createMut = useMutation({ mutationFn: (data: Partial<Hook>) => api.createHook(data), ...mutOpts, onSuccess: () => { setCreating(false); refresh() } })
-  const updateMut = useMutation({ mutationFn: ({ id, data }: { id: string; data: Partial<Hook> }) => api.updateHook(id, data), ...mutOpts, onSuccess: (_r, { id }) => { setEditing(e => (e === id ? null : e)); refresh() } })
+  // Updates are tracked per hook, not in one shared mutation: a save of another hook
+  // must not take over this one's pending state (its editor stays held) or its refusal.
+  const [updating, setUpdating] = useState<ReadonlySet<string>>(new Set())
+  const [updateErrors, setUpdateErrors] = useState<Readonly<Record<string, string>>>({})
+  const dropUpdateError = (id: string) => setUpdateErrors(({ [id]: _gone, ...rest }) => rest)
+  const runUpdate = async (id: string, data: Partial<Hook>) => {
+    setUpdating(s => new Set(s).add(id))
+    dropUpdateError(id)
+    try {
+      await api.updateHook(id, data)
+      setEditing(e => (e === id ? null : e))
+      refresh()
+    } catch (e) {
+      setUpdateErrors(m => ({ ...m, [id]: e instanceof Error ? e.message : String(e) }))
+    } finally {
+      setUpdating(s => { const next = new Set(s); next.delete(id); return next })
+    }
+  }
   const deleteMut = useMutation({
     mutationFn: (id: string) => api.deleteHook(id),
     // Refetch BEFORE the armed-delete hook re-enables the row (mutateAsync
@@ -649,7 +703,9 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
   // `testMut` is deliberately absent: a failed hook test is owned by the
   // titled `hook-test-error` notice beside the row, and a second, bare copy
   // at the top of the page reads as a page-wide outage.
-  const mutError = createMut.error?.message || updateMut.error?.message || deleteMut.error?.message || toggleMut.error?.message || null
+  // One failed update shows at a time; its dismiss clears that hook's alone.
+  const shownUpdate = createMut.error ? undefined : Object.keys(updateErrors)[0]
+  const mutError = createMut.error?.message || (shownUpdate && updateErrors[shownUpdate]) || deleteMut.error?.message || toggleMut.error?.message || null
   // Each read notice's text, also given to the Retry beside it (HiddenWhileWaiting).
   const hooksNotice = (error && open('hooks', hooksErrAt) ? error : null) || mutError
   const laneNotice = laneErr ? (laneErr instanceof Error ? laneErr.message : String(laneErr)) : null
@@ -658,9 +714,14 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
   const providerNotice = providerHookErr && open('provider', providerHookErrAt) ? (providerHookErr instanceof Error ? providerHookErr.message : String(providerHookErr)) : null
   const handleCreate = (data: Partial<Hook>) => createMut.mutate(data)
   const handleUpdate = (id: string, data: Partial<Hook>) => {
-    // Nothing changed: no request, but close as a save does, clearing a failed update's error.
-    if (Object.keys(data).length === 0) { updateMut.reset(); setEditing(null); return }
-    updateMut.mutate({ id, data })
+    // Nothing changed: no request, but close as a save does, clearing this hook's own
+    // failed update. Another hook's pending or failed update keeps its notice.
+    if (Object.keys(data).length === 0) {
+      if (!updating.has(id)) dropUpdateError(id)
+      setEditing(null)
+      return
+    }
+    void runUpdate(id, data)
   }
   const handleToggle = (id: string) => toggleMut.mutate(id)
   const handleTest = (id: string) => {
@@ -899,7 +960,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                 row never holds more than two controls (max-two-buttons-per-row). */}
             <ErrorNotice
               message={hooksNotice}
-              onDismiss={error && open('hooks', hooksErrAt) ? closer('hooks', hooksErrAt) : () => { createMut.reset(); updateMut.reset(); deleteMut.reset(); toggleMut.reset(); testMut.reset() }}
+              onDismiss={error && open('hooks', hooksErrAt) ? closer('hooks', hooksErrAt) : shownUpdate ? () => dropUpdateError(shownUpdate) : () => { createMut.reset(); deleteMut.reset(); toggleMut.reset(); testMut.reset() }}
               askAgent={handoffSafe}
               className="flex-1"
               testId="hooks-error"
@@ -950,7 +1011,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
 
         {editing && (() => {
           const h = hooks.find(x => x.id === editing)
-          return h ? <HookForm key={h.id} hook={h} bots={bots} focusScope={editFocusScope} saving={updateMut.isPending && updateMut.variables?.id === h.id} onSave={data => handleUpdate(h.id, data)} onCancel={() => setEditing(null)} /> : null
+          return h ? <HookForm key={h.id} hook={h} bots={bots} focusScope={editFocusScope} saving={updating.has(h.id)} onSave={data => handleUpdate(h.id, data)} onCancel={() => setEditing(null)} /> : null
         })()}
 
         <Card>

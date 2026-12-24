@@ -7712,6 +7712,7 @@
       "saved_switched_off": "This hook will be saved turned off — nothing fires this trigger yet.",
       "no_matcher_for_trigger": "No matcher: this trigger has no event data to filter.",
       "saved_switched_off_never": "This hook will be saved turned off — this trigger never fires on its own.",
+      "scope_changed_hint": "Where this hook runs was changed in another tab after you opened it, so nothing was saved. Your edits are still here: note them, then close this form and open the hook again to see where it runs now.",
       "on_but_nothing_fires": "On, but nothing fires this trigger yet.",
       "via_test": "ran via Test",
       "skills_only_for_prompt_hooks": "Skills load only on UserPromptSubmit or AgentSpawn hooks that run no command.",

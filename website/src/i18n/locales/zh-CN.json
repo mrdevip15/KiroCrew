@@ -13557,6 +13557,7 @@
       "saved_switched_off": "此挂钩将以关闭状态保存：目前没有任何事件触发此触发器。",
       "no_matcher_for_trigger": "无过滤条件：此触发器没有可过滤的事件数据。",
       "saved_switched_off_never": "此挂钩将以关闭状态保存：此触发器永远不会自行触发。",
+      "scope_changed_hint": "打开此挂钩后，它的运行位置已在另一个标签页中更改，因此没有保存任何内容。你的编辑仍在这里：先记下来，然后关闭此表单，重新打开挂钩查看它现在的运行位置。",
       "on_but_nothing_fires": "已开启，但目前没有任何事件触发此触发器。",
       "via_test": "通过测试运行",
       "skills_only_for_prompt_hooks": "技能只在不运行命令的 UserPromptSubmit 或 AgentSpawn 挂钩上加载。",

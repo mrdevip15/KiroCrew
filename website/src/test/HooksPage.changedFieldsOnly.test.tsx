@@ -6,7 +6,7 @@
  * that renames a hook would otherwise put back the command it opened with.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { i18nT } from '../i18n/t'
@@ -44,7 +44,7 @@ vi.mock('../providers', () => ({
 
 import HooksPage from '../pages/HooksPage'
 
-beforeEach(() => { vi.clearAllMocks(); updateHook.mockReset().mockResolvedValue({}); STORED.scope_folder = ''; EXTRA.length = 0 })
+beforeEach(() => { vi.clearAllMocks(); hooks.mockReset().mockImplementation(async () => ({ hooks: [STORED, ...EXTRA] })); updateHook.mockReset().mockResolvedValue({}); STORED.scope_bot = ''; STORED.scope_folder = ''; EXTRA.length = 0 })
 
 function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -107,7 +107,7 @@ describe('hooks page — the edit form sends only what changed', () => {
     fireEvent.change(field('pages.hooksPage.scope_folder'), { target: { value: typed } })
     save()
     await waitFor(() => expect(updateHook).toHaveBeenCalledTimes(1))
-    expect(updateHook).toHaveBeenCalledWith('h1', { scope_bot: '', scope_folder: '/srv/repo' })
+    expect(updateHook).toHaveBeenCalledWith('h1', { scope_folder: '/srv/repo' })
   })
 
   it('a save with nothing changed, or changed back, sends nothing and closes the form', async () => {
@@ -130,6 +130,119 @@ describe('hooks page — the edit form sends only what changed', () => {
     await waitFor(() => expect(screen.queryByLabelText(i18nT('pages.hooksPage.command'))).toBeNull())
     expect(screen.queryByText('timeout out of range')).toBeNull()
     expect(updateHook).toHaveBeenCalledTimes(1)
+  })
+
+  it('a save changed back on another hook leaves a pending update\'s refusal on screen', async () => {
+    EXTRA.push({ ...STORED, id: 'h2', name: 'second hook' })
+    let refuse: (e: Error) => void = () => {}
+    updateHook.mockImplementationOnce(() => new Promise((_r, j) => { refuse = j }))
+    renderPage()
+    const edit = async (row: number) => {
+      fireEvent.keyDown((await screen.findAllByRole('button', { name: i18nT('pages.hooksPage.more_actions') }))[row], { key: 'Enter' })
+      fireEvent.click(await screen.findByRole('menuitem', { name: i18nT('pages.hooksPage.edit') }))
+    }
+    await edit(0)
+    fireEvent.change(await screen.findByLabelText(i18nT('pages.hooksPage.timeout')), { target: { value: '301' } })
+    save()
+    await waitFor(() => expect(field('pages.hooksPage.timeout')).toBeDisabled())
+    await edit(1)
+    await waitFor(() => expect(field('pages.hooksPage.hook_name')).toHaveValue('second hook'))
+    save()
+    await waitFor(() => expect(screen.queryByLabelText(i18nT('pages.hooksPage.hook_name'))).toBeNull())
+    await act(async () => { refuse(new Error('timeout out of range')) })
+    expect(await screen.findByText('timeout out of range')).toBeInTheDocument()
+    expect(updateHook).toHaveBeenCalledTimes(1)
+  })
+
+  it('a changed save on another hook neither hides a pending update\'s refusal nor frees its editor', async () => {
+    EXTRA.push({ ...STORED, id: 'h2', name: 'second hook' })
+    let refuse: (e: Error) => void = () => {}
+    updateHook.mockImplementationOnce(() => new Promise((_r, j) => { refuse = j }))
+    renderPage()
+    const edit = async (row: number) => {
+      fireEvent.keyDown((await screen.findAllByRole('button', { name: i18nT('pages.hooksPage.more_actions') }))[row], { key: 'Enter' })
+      fireEvent.click(await screen.findByRole('menuitem', { name: i18nT('pages.hooksPage.edit') }))
+    }
+    await edit(0)
+    fireEvent.change(await screen.findByLabelText(i18nT('pages.hooksPage.timeout')), { target: { value: '301' } })
+    save()
+    await waitFor(() => expect(field('pages.hooksPage.timeout')).toBeDisabled())
+    await edit(1)
+    await waitFor(() => expect(field('pages.hooksPage.hook_name')).toHaveValue('second hook'))
+    fireEvent.change(field('pages.hooksPage.hook_name'), { target: { value: 'second hook, renamed' } })
+    save()
+    await waitFor(() => expect(updateHook).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByLabelText(i18nT('pages.hooksPage.hook_name'))).toBeNull())
+    await edit(0)
+    await waitFor(() => expect(field('pages.hooksPage.timeout')).toBeDisabled())
+    await act(async () => { refuse(new Error('timeout out of range')) })
+    expect(await screen.findByText('timeout out of range')).toBeInTheDocument()
+    expect(field('pages.hooksPage.timeout')).toBeEnabled()
+  })
+
+  it('a scope save refetches the hook and is refused when another tab changed its scope', async () => {
+    STORED.scope_bot = 'reviewer'
+    STORED.scope_folder = '/srv/a'
+    await openEdit()
+    STORED.scope_bot = ''
+    fireEvent.change(field('pages.hooksPage.scope_folder'), { target: { value: '' } })
+    save()
+    expect(await screen.findByText(i18nT('pages.hooksPage.scope_changed_hint'))).toBeInTheDocument()
+    expect(updateHook).not.toHaveBeenCalled()
+    expect(field('pages.hooksPage.scope_folder')).toHaveValue('')
+  })
+
+  it('a reopen after a refused scope save shows the scope it reread, and saves from it', async () => {
+    STORED.scope_folder = '/srv/a'
+    await openEdit()
+    hooks.mockImplementation(async () => ({ hooks: [{ ...STORED, scope_folder: '/srv/b' }] }))
+    fireEvent.change(field('pages.hooksPage.scope_folder'), { target: { value: '/srv/c' } })
+    save()
+    expect(await screen.findByText(i18nT('pages.hooksPage.scope_changed_hint'))).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.hooksPage.cancel') }))
+    fireEvent.keyDown(await screen.findByRole('button', { name: i18nT('pages.hooksPage.more_actions') }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: i18nT('pages.hooksPage.edit') }))
+    await waitFor(() => expect(field('pages.hooksPage.scope_folder')).toHaveValue('/srv/b'))
+    fireEvent.change(field('pages.hooksPage.scope_folder'), { target: { value: '/srv/c' } })
+    save()
+    await waitFor(() => expect(updateHook).toHaveBeenCalledWith('h1', { scope_folder: '/srv/c' }))
+  })
+
+  it('a scope reread that lands after Cancel sends nothing and leaves the reopened draft open', async () => {
+    let reread: (v: unknown) => void = () => {}
+    await openEdit()
+    hooks.mockImplementationOnce(() => new Promise(r => { reread = r }))
+    fireEvent.change(field('pages.hooksPage.scope_folder'), { target: { value: '/srv/a' } })
+    save()
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.hooksPage.cancel') }))
+    fireEvent.keyDown(await screen.findByRole('button', { name: i18nT('pages.hooksPage.more_actions') }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: i18nT('pages.hooksPage.edit') }))
+    fireEvent.change(await screen.findByLabelText(i18nT('pages.hooksPage.hook_name')), { target: { value: 'typed after reopening' } })
+    await act(async () => { reread({ hooks: [{ ...STORED }] }) })
+    expect(updateHook).not.toHaveBeenCalled()
+    expect(field('pages.hooksPage.hook_name')).toHaveValue('typed after reopening')
+  })
+
+  it('dismissing one hook\'s failed update leaves another hook\'s failure on screen', async () => {
+    EXTRA.push({ ...STORED, id: 'h2', name: 'second hook' })
+    updateHook.mockRejectedValueOnce(new Error('first refused')).mockRejectedValueOnce(new Error('second refused'))
+    renderPage()
+    const edit = async (row: number) => {
+      fireEvent.keyDown((await screen.findAllByRole('button', { name: i18nT('pages.hooksPage.more_actions') }))[row], { key: 'Enter' })
+      fireEvent.click(await screen.findByRole('menuitem', { name: i18nT('pages.hooksPage.edit') }))
+    }
+    await edit(0)
+    fireEvent.change(await screen.findByLabelText(i18nT('pages.hooksPage.timeout')), { target: { value: '301' } })
+    save()
+    expect(await screen.findByText('first refused')).toBeInTheDocument()
+    await edit(1)
+    await waitFor(() => expect(field('pages.hooksPage.hook_name')).toHaveValue('second hook'))
+    fireEvent.change(field('pages.hooksPage.timeout'), { target: { value: '302' } })
+    save()
+    await waitFor(() => expect(updateHook).toHaveBeenCalledTimes(2))
+    fireEvent.click(within(screen.getByTestId('hooks-error')).getByRole('button', { name: i18nT('components.errorNotice.dismiss') }))
+    expect(await screen.findByText('second refused')).toBeInTheDocument()
+    expect(screen.queryByText('first refused')).toBeNull()
   })
 
   it('the form is held while an update is in flight, so no later edit is diffed or dropped', async () => {
@@ -169,12 +282,13 @@ describe('hooks page — the edit form sends only what changed', () => {
     expect(field('pages.hooksPage.hook_name')).toHaveValue('second hook')
   })
 
-  it('a scope edit sends the bot and folder together', async () => {
+  it('a folder edit sends the folder alone, so a bot another tab removed stays removed', async () => {
+    STORED.scope_bot = 'reviewer'
     await openEdit()
     fireEvent.change(field('pages.hooksPage.scope_folder'), { target: { value: '/srv/a' } })
     save()
     await waitFor(() => expect(updateHook).toHaveBeenCalledTimes(1))
-    expect(updateHook).toHaveBeenCalledWith('h1', { scope_bot: '', scope_folder: '/srv/a' })
+    expect(updateHook).toHaveBeenCalledWith('h1', { scope_folder: '/srv/a' })
   })
 
   it.each([['/srv/a', '/srv/a '], [' /srv/a ', ' /srv/a  ']])('a folder %j only padded with more spaces is not sent', async (stored, typed) => {

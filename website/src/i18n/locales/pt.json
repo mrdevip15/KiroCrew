@@ -14237,6 +14237,7 @@
       "saved_switched_off": "Este hook será salvo desativado — nada aciona este acionador ainda.",
       "no_matcher_for_trigger": "Sem filtro: este acionador não tem dados de evento para filtrar.",
       "saved_switched_off_never": "Este hook será salvo desativado — este acionador nunca é acionado por conta própria.",
+      "scope_changed_hint": "O local onde este hook é executado foi alterado em outra aba depois que você o abriu, então nada foi salvo. Suas edições continuam aqui: anote-as, depois feche este formulário e abra o hook novamente para ver onde ele é executado agora.",
       "on_but_nothing_fires": "Ativado, mas nada aciona este acionador ainda.",
       "via_test": "executado via Testar",
       "skills_only_for_prompt_hooks": "As habilidades só carregam em hooks de UserPromptSubmit ou AgentSpawn que não executam nenhum comando.",

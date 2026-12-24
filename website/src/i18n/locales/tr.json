@@ -14673,6 +14673,7 @@
       "save": "Kaydet",
       "saved_switched_off": "Bu kanca kapalı olarak kaydedilecek — henüz hiçbir şey bu tetikleyiciyi tetiklemiyor.",
       "saved_switched_off_never": "Bu kanca kapalı olarak kaydedilecek — bu tetikleyici kendiliğinden hiç tetiklenmez.",
+      "scope_changed_hint": "Bu kancanın nerede çalıştığı, siz açtıktan sonra başka bir sekmede değiştirildi; bu yüzden hiçbir şey kaydedilmedi. Düzenlemeleriniz hâlâ burada: not alın, ardından bu formu kapatın ve şu an nerede çalıştığını görmek için kancayı yeniden açın.",
       "scope_all_chats": "Tüm sohbetler",
       "scope_bot": "Bot",
       "scope_bot_deleted": "Botu silindiği için bu kanca çalışmıyor. Başka bir bot veya klasör seçin.",

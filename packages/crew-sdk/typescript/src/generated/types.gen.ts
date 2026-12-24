@@ -643,7 +643,12 @@ export type CreateConversationRequest = {
     metadata?: Metadata;
 };
 
-export type CreateEntryGrantRequest = {
+/**
+ * A grant for an app on another machine (kind entry), or, as a proposed amendment of 2026-12-22, the owner's own credential for a program there (kind owner_remote).
+ */
+export type CreateEntryGrantRequest = CreateEntryKindGrantRequest | CreateOwnerRemoteGrantRequest;
+
+export type CreateEntryKindGrantRequest = {
     /**
      * Bots of this Kiro Crew the app may use. Left out, none.
      */
@@ -653,7 +658,7 @@ export type CreateEntryGrantRequest = {
      */
     chat_titles?: boolean;
     /**
-     * The app's name as the owner wants to read it in the grant list.
+     * The app's name, as the owner wants to read it in the grant list.
      */
     client_name: string;
     /**
@@ -689,6 +694,19 @@ export type CreateNotificationRequest = {
     title: string;
 };
 
+export type CreateOwnerRemoteGrantRequest = {
+    /**
+     * The program's name, as the owner wants to read it in the grant list. It must hold a character that is not a space.
+     */
+    client_name: string;
+    /**
+     * Left out, 30.
+     */
+    expires_in_days?: number;
+    kind: 'owner_remote';
+    scopes: Array<'responses:write' | 'approvals:answer' | 'bots:manage' | 'owner:read'>;
+};
+
 /**
  * Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
  */
@@ -712,7 +730,7 @@ export type CreateResponseRequest = {
     max_output_tokens?: number;
     metadata?: Metadata;
     /**
-     * For a delegated credential: the template id of the app's capability bundle, <client_id>/<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found.
+     * For a delegated credential: the template id of the app's capability bundle, <client_id>/<bundle.agent.id>, or a bot id in the grant's bots. The owner, and a remote owner credential, may pass any Bot or template name. Anything else gets 404 model_not_found.
      */
     model: string;
     /**
@@ -1003,9 +1021,9 @@ export type Grant = {
     grant_type?: 'backend' | 'embed';
     id: string;
     /**
-     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only.
+     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. owner_remote (proposed amendment, 2026-12-22): the owner's own credential for a program on another machine, made with POST /v1/crew/owner/grants on this machine only. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only.
      */
-    kind?: 'remote' | 'local' | 'installed' | 'entry';
+    kind?: 'remote' | 'local' | 'installed' | 'entry' | 'owner_remote';
     last_used_at?: number | null;
     /**
      * Team Crew: the member who granted it.
@@ -1071,11 +1089,11 @@ export type GrantBots = {
      */
     app_created_ids?: Array<string>;
     /**
-     * With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only).
+     * With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only). Left out for an owner_remote grant.
      */
     ids?: Array<string>;
     /**
-     * selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice).
+     * selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice). An owner_remote grant is always all, with no such page or notice: its scopes alone say what it may do with a Bot (proposed amendment, 2026-12-22).
      */
     mode: 'selected' | 'app_created' | 'all';
 };
@@ -1403,7 +1421,7 @@ export type ListEnvelope = {
 };
 
 /**
- * The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet.
+ * The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`; a remote owner credential gets both as the owner does. `approval_url` is not given yet.
  */
 export type McpApprovalRequestItem = {
     /**
@@ -1444,7 +1462,7 @@ export type McpApprovalResponseInput = {
 };
 
 /**
- * Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused.
+ * Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused. Proposed amendment, 2026-12-22 - a remote owner credential (RFC, "Remote owner credential") gets the live output of its own turns as the owner does.
  */
 export type McpCallItem = {
     /**
@@ -2024,7 +2042,7 @@ export type OwnerBotRegister = {
     description?: string;
     display_name?: string;
     /**
-     * The agent the Bot boots from. Required when the Bot is created.
+     * The agent the Bot boots from. Required when the Bot is created, except from a remote owner credential, which may not send it.
      */
     kiro_agent?: string;
     model?: string;
@@ -2227,6 +2245,13 @@ export type RecallResult = {
          */
         text: string;
     }>;
+};
+
+export type RenewGrantRequest = {
+    /**
+     * Days from now until the grant ends. Left out, 30.
+     */
+    expires_in_days?: number;
 };
 
 /**
@@ -5960,13 +5985,17 @@ export type ListOwnerApprovalsErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6012,17 +6041,21 @@ export type GetOwnerApprovalData = {
 
 export type GetOwnerApprovalErrors = {
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
      * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
      */
     404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6072,11 +6105,11 @@ export type DecideOwnerApprovalErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only, approval_requires_dashboard. owner_only: a caller that is not the host owner. approval_requires_dashboard: allow on a security-rule override card; deny works here
+     * 403: owner_only, approval_requires_dashboard. owner_only: a caller that is not the host owner. approval_requires_dashboard: allow on a security-rule override card; deny works here. To a remote owner credential also insufficient_scope and grant_paused
      */
     403: Error;
     /**
@@ -6087,6 +6120,10 @@ export type DecideOwnerApprovalErrors = {
      * approval_already_resolved: the approval was already answered, has expired, or its request is gone
      */
     409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6176,11 +6213,11 @@ export type ListOwnerArtifactsData = {
 
 export type ListOwnerArtifactsErrors = {
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
 };
@@ -6233,11 +6270,11 @@ export type ListOwnerArtifactCommentsErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -6285,11 +6322,11 @@ export type ListOwnerArtifactVersionsErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -6328,13 +6365,17 @@ export type ListOwnerBotsData = {
 
 export type ListOwnerBotsErrors = {
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6385,11 +6426,11 @@ export type DeleteOwnerBotData = {
 
 export type DeleteOwnerBotErrors = {
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -6400,6 +6441,10 @@ export type DeleteOwnerBotErrors = {
      * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
      */
     409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6450,11 +6495,11 @@ export type GetOwnerBotData = {
 
 export type GetOwnerBotErrors = {
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -6465,6 +6510,10 @@ export type GetOwnerBotErrors = {
      * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
      */
     409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6519,11 +6568,11 @@ export type UpdateOwnerBotErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -6534,6 +6583,10 @@ export type UpdateOwnerBotErrors = {
      * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
      */
     409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6583,17 +6636,21 @@ export type CreateOwnerBotErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
      * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
      */
     409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6652,11 +6709,11 @@ export type CreateOwnerBotAvatarErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -6725,17 +6782,21 @@ export type GetOwnerBotGoalsErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
      * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
      */
     404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6794,11 +6855,11 @@ export type DeleteOwnerBotGoalErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -6862,11 +6923,11 @@ export type CancelOwnerBotGoalRemovalErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -6930,11 +6991,11 @@ export type UpdateOwnerBotKeyResultsErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7007,11 +7068,11 @@ export type DeleteOwnerBotKeyResultErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7075,11 +7136,11 @@ export type CancelOwnerBotKeyResultRemovalErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7143,11 +7204,11 @@ export type UpdateOwnerBotGoalErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7211,11 +7272,11 @@ export type ListOwnerCardsErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7267,11 +7328,11 @@ export type DecideOwnerCardErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7326,11 +7387,11 @@ export type ListOwnerGrantRequestsData = {
 
 export type ListOwnerGrantRequestsErrors = {
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7378,11 +7439,11 @@ export type GetOwnerGrantRequestData = {
 
 export type GetOwnerGrantRequestErrors = {
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7438,11 +7499,11 @@ export type DecideOwnerGrantRequestErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. To a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. For the Owner tier: no quota headers.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. A remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7725,6 +7786,70 @@ export type UpdateOwnerGrantResponses = {
 };
 
 export type UpdateOwnerGrantResponse = UpdateOwnerGrantResponses[keyof UpdateOwnerGrantResponses];
+
+export type RenewOwnerRemoteGrantData = {
+    body: RenewGrantRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * grt_ id
+         */
+        grant_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/grants/{grant_id}/renew';
+};
+
+export type RenewOwnerRemoteGrantErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type RenewOwnerRemoteGrantError = RenewOwnerRemoteGrantErrors[keyof RenewOwnerRemoteGrantErrors];
+
+export type RenewOwnerRemoteGrantResponses = {
+    /**
+     * The grant, its client_id and its new client_secret. The secret is in this answer alone.
+     */
+    200: EntryGrantCreated;
+};
+
+export type RenewOwnerRemoteGrantResponse = RenewOwnerRemoteGrantResponses[keyof RenewOwnerRemoteGrantResponses];
 
 export type ResumeOwnerGrantData = {
     body?: never;

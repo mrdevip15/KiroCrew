@@ -43,6 +43,7 @@ from typing import Any, TypeVar
 from aiohttp import web
 
 from kiro_crew.dashboard import crew_api_approval_records as record_file
+from kiro_crew.dashboard import crew_api_owner_remote
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 
 logger = logging.getLogger(__name__)
@@ -812,6 +813,43 @@ async def read_approval(request: web.Request) -> web.Response:
     return web.json_response(body)
 
 
+def _waiting_background(state: Any, record: dict[str, Any]) -> dict[str, Any] | None:
+    """The background request *record* names, if it is still the one waiting."""
+    request_id = record["request_id"]
+    pending = state._pending_approvals.get(request_id)
+    future = state._approval_futures.get(request_id)
+    # A settled future can still have its record until the waiting task wakes
+    # and removes it; that request is answered and takes no second answer.
+    if (
+        not isinstance(pending, dict)
+        or pending.get("instance") != record["instance"]
+        or str(pending.get("slot") or "") != record["slot"]
+        or future is None
+        or future.done()
+    ):
+        return None
+    return pending
+
+
+def _is_waiting_override(state: Any, record: dict[str, Any]) -> bool:
+    """Whether *record* is a security-rule override card that still waits.
+
+    Only a request still waiting has a card to check; any other answer is a 409 from
+    :func:`_answer`, and reading the rows of a restored session would load them."""
+    from kiro_crew.dashboard.deny_override import is_deny_override_card
+    from kiro_crew.dashboard.interaction_coordinator import is_override_record
+
+    if record["origin"] == "coordinator":
+        return is_override_record(_waiting_background(state, record))
+    slot = state._slots.get(record["slot"])
+    future = slot._approval_futures.get(record["request_id"]) if slot is not None else None
+    return (
+        future is not None
+        and not future.done()
+        and is_deny_override_card(slot.messages, record["request_id"])
+    )
+
+
 def _answer(state: Any, request: web.Request | None, record: dict[str, Any], allow: bool) -> bool:
     """Answer the request *record* names, if it is still the one waiting.
 
@@ -823,17 +861,7 @@ def _answer(state: Any, request: web.Request | None, record: dict[str, Any], all
 
     request_id, slot_key, instance = record["request_id"], record["slot"], record["instance"]
     if record["origin"] == "coordinator":
-        pending = state._pending_approvals.get(request_id)
-        future = state._approval_futures.get(request_id)
-        # A settled future can still have its record until the waiting task wakes
-        # and removes it; that request is answered and takes no second answer.
-        if (
-            not isinstance(pending, dict)
-            or pending.get("instance") != instance
-            or str(pending.get("slot") or "") != slot_key
-            or future is None
-            or future.done()
-        ):
+        if _waiting_background(state, record) is None:
             return False
         reply = decisions.resolve_state_approval(
             state, request, request_id, allow, "approved" if allow else "rejected", ""
@@ -919,13 +947,24 @@ async def decide_approval(request: web.Request) -> web.Response:
         return _error(400, "invalid_request", 'the body must be {"decision": ...}')
     if body["decision"] not in ("allow", "deny"):
         return _error(400, "invalid_request", "decision must be allow or deny")
-    # Token auth set this subject; _host_owner_refusal proved it is the host owner's.
+    remote = crew_api_owner_remote.admitted(request)
+    grants: Any = None
+    if remote is not None:
+        from kiro_crew.dashboard import local_authorization as la
+
+        # Made off the loop and before the answer: it reads the gateway's signing key.
+        grants = await asyncio.to_thread(la.gateway_local_authorization)
+    # Token auth set this subject; _host_owner_refusal proved it is the host owner's, or
+    # names the owner's own remote credential.
     refusal, record = await answer(
         request,
         request.match_info["approval_id"],
         body["decision"] == "allow",
         principal=str(request["user"]),
         operation="crew_api.approvals.decide",
+        still_allowed=(
+            None if remote is None else lambda: not crew_api_owner_remote.stopped(remote, grants)
+        ),
     )
     if refusal:
         return _error(*refusal)
@@ -964,26 +1003,15 @@ async def answer(
         # Answered, expired, or replaced under its caller id: an instance never waits
         # twice, so whatever waits under that caller id now is another request's.
         refusal = (409, "approval_already_resolved", "this approval is not pending")
-    elif allow and record["origin"] == "native":
-        from kiro_crew.dashboard.deny_override import is_deny_override_card
-
-        slot = state._slots.get(record["slot"])
-        future = slot._approval_futures.get(record["request_id"]) if slot is not None else None
-        # Only a request still waiting has a card to check; any other answer is a 409
-        # from _answer, and reading the rows of a restored session would load them.
-        if (
-            future is not None
-            and not future.done()
-            and is_deny_override_card(slot.messages, record["request_id"])
-        ):
-            # The slot's resolver refuses it too; this names why.
-            refusal = (
-                403,
-                "approval_requires_dashboard",
-                "a security-rule override is allowed from the dashboard only; deny works here",
-            )
+    elif allow and _is_waiting_override(state, record):
+        # The resolver refuses it too; this names why.
+        refusal = (
+            403,
+            "approval_requires_dashboard",
+            "a security-rule override is allowed from the dashboard only; deny works here",
+        )
     if refusal is None and still_allowed is not None and not still_allowed():
-        refusal = (401, "token_revoked", "the app's grant no longer works.")
+        refusal = (401, "token_revoked", "the grant no longer works.")
     if refusal is None and not _answer(state, request, record, allow):
         refusal = (409, "approval_already_resolved", "this approval is not pending")
     outcome = "allowed" if allow and refusal is None else "denied"

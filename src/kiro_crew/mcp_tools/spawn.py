@@ -31,6 +31,7 @@ from urllib.parse import quote
 from kiro_crew import _facade_mirror, mcp_core
 from kiro_crew import resource_status as host_status
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.credential_cut import cut_head
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.mcp_tools.spawn_parts.listing import spawn_list, spawn_status
@@ -357,7 +358,7 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
                 {
                     "batch_id": batch_id,
                     "batch_total": len(task_list),
-                    "reason": reason[:300],
+                    "reason": cut_head(reason, 300),
                     "parent_session": parent_session,
                 },
                 timeout=_LOST_REPORT_TIMEOUT_SECS,

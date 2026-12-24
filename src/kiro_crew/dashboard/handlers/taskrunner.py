@@ -18,6 +18,7 @@ from kiro_crew import git_coord
 from kiro_crew.chat_names import ClearedName
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.credential_cut import cut_head
 from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.handlers._shared import (
     _run_of_key,
@@ -1038,7 +1039,7 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
         lines.append(f"**Branch**: `{run.branch_name}`\n")
     lines.append("## Original Spec\n")
     spec_text = run.spec_content or run.original_input
-    lines.append(spec_text[:3000] if spec_text else "(no spec)")
+    lines.append(cut_head(spec_text, 3000) if spec_text else "(no spec)")
     lines.append("\n## Step Results\n")
     for s in run.tasks:
         if s.status == TaskStatus.PASSED:
@@ -1051,7 +1052,7 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
             icon = "Skipped:"
         lines.append(f"{icon} **Step {s.index}: {s.title}**")
         if s.error:
-            lines.append(f"  Error: {s.error[:300]}")
+            lines.append(f"  Error: {cut_head(s.error, 300)}")
     if run.error:
         lines.append(f"\n## Task Error\n{run.error}")
     if run.lessons_learned:
@@ -1427,7 +1428,7 @@ async def api_taskrunner_from_chat(request: web.Request) -> web.Response:
                 status="planned",
                 task_id=new_id,
                 work_dir=str(task_dir),
-                name=state.task_runner._auto_name(original_input),
+                name=await asyncio.to_thread(state.task_runner._auto_name, original_input),
                 execution_context=execution,
                 origin_project=origin_project,
             )

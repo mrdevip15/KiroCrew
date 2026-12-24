@@ -42,11 +42,14 @@ class TestTaskNaming:
         assert TaskRunner._auto_name("no heading here") == "no heading here"
 
     def test_auto_name_empty(self) -> None:
-        assert TaskRunner._auto_name("") == ""
+        from kiro_crew.task_planner import DEFAULT_RUN_NAME
+
+        assert TaskRunner._auto_name("") == DEFAULT_RUN_NAME
 
     def test_auto_name_truncates_at_60(self) -> None:
-        long = "# Task: " + "A" * 100
-        assert len(TaskRunner._auto_name(long)) == 60
+        long = "# Task: " + "deploy " * 20
+        assert len(TaskRunner._auto_name(long)) <= 60
+        assert TaskRunner._auto_name(long).startswith("deploy deploy")
 
     def test_taskrun_name_field_default(self) -> None:
         run = TaskRun(

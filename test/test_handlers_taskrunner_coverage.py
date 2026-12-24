@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -859,11 +860,61 @@ class TestToChat:
         assert "Review this task run." in summary
 
     @pytest.mark.asyncio
+    async def test_a_summary_and_its_slot_read_one_run_state(self, tmp_path: Path) -> None:
+        """A run that ends while its summary is built cannot give a running header and a
+        completed slot."""
+        from kiro_crew.dashboard.handlers import taskrunner as handlers
+
+        runner = _runner(tmp_path)
+        run = TaskRun(spec_path="s.md", spec_content="x " * 2000, status="running", task_id="t1")
+        runner._runs["t1"] = run
+        loop = asyncio.get_running_loop()
+        cut, identity = handlers.cut_head, handlers._completion_identity
+        seen: list[str] = []
+
+        def ending_cut(text: str, limit: int) -> str:
+            loop.call_soon_threadsafe(setattr, run, "status", "completed")
+            return cut(text, limit)
+
+        def recording_identity(r: TaskRun, branch: str):
+            seen.append(r.status)
+            return identity(r, branch)
+
+        state = _chat_state(runner)
+        with (
+            patch.object(handlers, "cut_head", ending_cut),
+            patch.object(handlers, "_completion_identity", recording_identity),
+        ):
+            await api_taskrunner_to_chat(_request(state, match_info={"task_id": "t1"}))
+            await self._drain(state)
+        summary = state.get_or_create_slot.return_value.append.call_args.args[1]
+        assert "**Status**: running" in summary
+        assert "completed successfully" not in summary
+        assert seen == ["running"]
+
+    @pytest.mark.asyncio
+    async def test_a_plan_summary_is_built_on_the_event_loop(self, tmp_path: Path) -> None:
+        """No wait falls between the plan check and the summary, so a delete cannot."""
+        runner = _runner(tmp_path)
+        runner._runs["t1"] = TaskRun(
+            spec_path="s.md", spec_content="s", status="planned", task_id="t1"
+        )
+        threads: list[int] = []
+        runner.plan_to_chat_context = MagicMock(
+            side_effect=lambda _id: threads.append(threading.get_ident()) or "plan ctx"
+        )
+        state = _chat_state(runner)
+        await api_taskrunner_to_chat(_request(state, match_info={"task_id": "t1"}))
+        await api_taskrunner_plan_context(_request(state, match_info={"task_id": "t1"}))
+        await self._drain(state)
+        assert threads == [threading.get_ident()] * 2
+
+    @pytest.mark.asyncio
     async def test_typed_input_run_summary_falls_back_to_original_input(
         self, tmp_path: Path
     ) -> None:
         runner = _runner(tmp_path)
-        long_prompt = "Build the CSV importer " + ("x" * 3500)
+        long_prompt = "Build the CSV importer " + ("row " * 900)
         runner._runs["t1"] = TaskRun(
             spec_path="__inline__:Build the CSV importer",
             spec_content="",
@@ -876,7 +927,7 @@ class TestToChat:
         await self._drain(state)
         summary = state.get_or_create_slot.return_value.append.call_args.args[1]
         assert "(no spec)" not in summary
-        assert f"## Original Spec\n\n{long_prompt[:3000]}\n" in summary
+        assert "## Original Spec\n\nBuild the CSV importer row row" in summary
         assert long_prompt[:3001] not in summary
 
     @pytest.mark.asyncio

@@ -41,6 +41,7 @@ from kiro_crew.sandbox_run_dir import (
     _ensure_run_dir,
 )
 from kiro_crew.sandbox_seals import (
+    _configured_kiro_hooks_dirs,
     _default_kiro_hooks_dirs,
     _resolved_kiro_hooks_targets,
 )
@@ -163,15 +164,22 @@ def _kiro_cli_folders() -> list[str]:
     """The folders Kiro loads hooks, agents and settings from, links resolved.
 
     The agents and hooks folders come from the resolvers the Linux and macOS plan
-    seals them with (``sandbox_argv``'s ``kiro_cli_targets``), so a folder one of them
-    adds reaches the mask too. The agents and settings folders of each Kiro home are
+    seals them with (``sandbox_argv``'s ``kiro_cli_targets`` and the configured
+    ``agent.kiro_hooks_dir``), so a folder one of them adds reaches the mask too. The agents and settings folders of each Kiro home are
     named as well, so a home whose agents folder the resolvers do not name (``~/.kiro``
     when ``KIRO_HOME`` is set) keeps all three.
     The launcher refuses a folder the harness writes that is, or sits in, one of these,
     or is a Kiro home (:func:`_kiro_homes`).
     """
     folders = [os.path.join(h, name) for h in _kiro_homes() for name in ("agents", "settings")]
-    return _resolved([*_resolved_kiro_agents_targets(), *_resolved_kiro_hooks_targets(), *folders])
+    return _resolved(
+        [
+            *_resolved_kiro_agents_targets(),
+            *_resolved_kiro_hooks_targets(),
+            *_configured_kiro_hooks_dirs(),
+            *folders,
+        ]
+    )
 
 
 def mask_argv(

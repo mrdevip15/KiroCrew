@@ -59,6 +59,7 @@ from kiro_crew.sandbox_run_dir import (
 from kiro_crew.sandbox_seals import (
     SandboxCeilingUnsealable,
     _broken_hook_link_seals,
+    _configured_kiro_hooks_dirs,
     _linked_kiro_hook_files,
     _materialize_kiro_hooks_dirs,
     _materialize_kiro_mcp_registry,
@@ -428,6 +429,16 @@ def _live_plan_host(
         ),
     )
     kiro_agents_targets = tuple(dict.fromkeys(kiro_cli_targets))
+    # The configured hooks folder sits in the person's own folders, so it rides the
+    # project files' field: sealed after any operator write exception that holds it,
+    # never refusing that exception.
+    configured_hooks = tuple(
+        dict.fromkeys(
+            spelling
+            for folder in _configured_kiro_hooks_dirs()
+            for spelling in (folder, os.path.realpath(folder))
+        )
+    )
     # A hook file linked out of the hooks folder, or an agent spec linked out of the
     # agents tree, reaches a file in the person's own folders, so it rides the project
     # files' field: sealed without refusing an operator exception that holds it.
@@ -591,9 +602,9 @@ def _live_plan_host(
             for t in (
                 *project_mcp_targets(request.project_folder),
                 *hook_files,
+                *configured_hooks,
                 # Seatbelt denies writing each link on a hook chain. The namespace
-                # launcher seals by following a name and refuses one it cannot open (a
-                # loop), so there the links are pinned below instead, link and all.
+                # launcher pins each link as itself below instead.
                 *(() if namespace else hook_links),
                 *policy_files,
             )
@@ -1224,6 +1235,10 @@ def _build_seatbelt_profile(
     Plans the spawn (:func:`_spawn_plan`) and renders the plan with
     :func:`kiro_crew.sandbox_seatbelt.render_seatbelt_profile`.
     """
+    # An absent hooks folder, and its absent parents, are made first, as for the
+    # namespace launcher: a parent the profile can name gets a literal deny, while an
+    # absent one could be planted as a link to a folder the agent chose.
+    _materialize_kiro_hooks_dirs()
     return sandbox_seatbelt.render_seatbelt_profile(
         _spawn_plan(
             sandbox_plan.BACKEND_SEATBELT,

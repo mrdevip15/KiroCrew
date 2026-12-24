@@ -30,6 +30,7 @@ def _kiro_resolvers(monkeypatch, kiro) -> None:
         sandbox_windows, "_resolved_kiro_hooks_targets", lambda: [str(kiro / "hooks")]
     )
     monkeypatch.setattr(sandbox_windows, "_default_kiro_hooks_dirs", lambda: [str(kiro / "hooks")])
+    monkeypatch.setattr(sandbox_windows, "_configured_kiro_hooks_dirs", lambda: [])
 
 
 def test_the_plan_names_the_kiro_cli_folders_the_other_platforms_seal(
@@ -90,6 +91,27 @@ def test_with_kiro_home_set_both_homes_folders_are_named(monkeypatch, tmp_path) 
         )
     skills = os.path.realpath(str(default / "skills"))
     assert launcher.project_refusal(skills, home, data, **rules) == ""
+
+
+def test_an_accepted_configured_hooks_folder_is_refused_like_the_default(
+    monkeypatch, tmp_path
+) -> None:
+    """The configured ``agent.kiro_hooks_dir`` the Linux and macOS plan seal is named
+    too, so a project that is, or sits in, it is refused as the default hooks folder is."""
+    kiro = tmp_path / "home" / ".kiro"
+    configured = tmp_path / "home" / "repo" / "hooks"
+    _kiro_resolvers(monkeypatch, kiro)
+    monkeypatch.setattr(sandbox_windows, "_configured_kiro_hooks_dirs", lambda: [str(configured)])
+    folders = sandbox_windows._kiro_cli_folders()
+    assert os.path.realpath(str(configured)) in folders
+    rules = {"kiro_cli": folders, "kiro_home": sandbox_windows._kiro_homes()}
+    home = str(tmp_path / "home")
+    data = str(tmp_path / "data")
+    for folder in (configured, configured / "nested"):
+        path = os.path.realpath(str(folder))
+        assert "is, or is inside, a folder Kiro loads hooks, agents or settings" in (
+            launcher.project_refusal(path, home, data, **rules)
+        )
 
 
 def test_a_folder_that_is_or_sits_in_a_kiro_cli_folder_is_refused(tmp_path) -> None:

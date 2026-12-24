@@ -30,6 +30,7 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -1516,3 +1517,25 @@ def _safe_dir_name(key: str) -> str:
     name = key.replace("/", "_").replace("\\", "_").replace(":", "_").replace(" ", "_")
     # A key of "." or ".." would otherwise name the folder itself or its parent.
     return f"_{name}" if name in (".", "..") else name
+
+
+def kiro_hooks_dir_has_parent_segment(value: str | os.PathLike[str]) -> bool:
+    """Whether a hooks directory setting contains a literal ``..`` path segment."""
+    return ".." in re.split(r"[\\/]", os.fspath(value))
+
+
+def kiro_hooks_dir_as_written(value: str | os.PathLike[str]) -> Path:
+    """Expand and absolutize a hooks directory without folding any ``..`` component."""
+    requested = Path(os.path.expanduser(os.fspath(value)))
+    return requested if requested.is_absolute() else Path(os.getcwd()) / requested
+
+
+def kiro_state_roots() -> list[Path]:
+    """The folders holding Kiro Crew's and kiro-cli's own state: ``~/.kiro``, the data
+    home and ``KIRO_HOME``, unresolved and without creating any.
+
+    A user hooks folder that equals or contains one of them is rejected
+    (``agent.kiro_hooks_dir``): sealing it read-only would take the agent's own state
+    with it.
+    """
+    return list(dict.fromkeys([Path.home() / ".kiro", peek_data_home(), kiro_home()]))

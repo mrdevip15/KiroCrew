@@ -211,6 +211,52 @@ def _default_kiro_hooks_dirs() -> list[str]:
     return list(dict.fromkeys(spellings))
 
 
+def _configured_kiro_hooks_dirs() -> list[str]:
+    """The safe seal targets for the configured hooks folder.
+
+    A setting whose text contains a ``..`` segment is rejected. For an accepted
+    setting, the reader follows links and the seal targets both its absolute written
+    spelling and resolved folder. A fallback whose sensitive-path check could not finish
+    in time is not a rejection: its accepted path-rules result is sealed fail-closed.
+    Never raises.
+    """
+    try:
+        from kiro_crew import agent  # call time, as in _default_kiro_hooks_dirs
+        from kiro_crew.config.paths import (
+            kiro_hooks_dir_as_written,
+            kiro_hooks_dir_has_parent_segment,
+        )
+
+        # One snapshot for both forms, so a change between two reads cannot pair one
+        # setting's resolved folder with another setting's written path.
+        config = agent._load_json(agent._mc_config_path()) or {}
+        resolved = os.path.normpath(str(agent.resolved_kiro_hooks_dir(config)))
+        value = (config.get("agent") or {}).get("kiro_hooks_dir")
+        if not (isinstance(value, str) and value):
+            return []
+        if kiro_hooks_dir_has_parent_segment(value):
+            return []
+        written_path = kiro_hooks_dir_as_written(value)
+        written = str(written_path)
+        if resolved in _default_kiro_hooks_dirs() and os.path.realpath(written) != resolved:
+            # The reader also falls back when its sensitive-path check could not finish
+            # in time. Unless the same check now finds the folder sensitive, apply the
+            # reader's other path rules and seal their link-first result fail-closed.
+            from kiro_crew import security  # call time: the security package is heavy
+
+            reason = security.sensitive_path_refusal(written)
+            if reason is not None and not security.is_unverifiable_path_refusal(reason):
+                return []
+            within = agent.kiro_hooks_dir_within_path_rules(written_path)
+            if within is None:
+                return []
+            resolved = os.path.normpath(str(within))
+        return list(dict.fromkeys([written, resolved]))
+    except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+        logger.debug("could not resolve the configured hooks dir for sealing", exc_info=True)
+        return []
+
+
 def _resolved_kiro_hooks_targets() -> list[str]:
     """The user's hook registrations, sealed read-only as directories.
 
@@ -220,7 +266,9 @@ def _resolved_kiro_hooks_targets() -> list[str]:
     ``PreToolUse`` gate off from the next turn. The default spellings, each with its
     resolved path beside it for Seatbelt, which matches that one. Read stays open; only
     the person writes these, outside every sandbox. Not part of the agents targets, so
-    the delegated-workspace guard is unchanged. Never raises.
+    the delegated-workspace guard is unchanged. The configured folder
+    (:func:`_configured_kiro_hooks_dirs`) is sealed with the project files instead, so
+    it never refuses an operator write exception that holds it. Never raises.
     """
     spellings = _default_kiro_hooks_dirs()
     for spelling in tuple(spellings):
@@ -583,11 +631,12 @@ def _broken_hook_link_seals(
 
 
 def _materialize_kiro_hooks_dirs() -> list[str]:
-    """Create an absent default hooks directory so the Linux seal has one to bind.
+    """Create an absent default or configured hooks directory so the Linux seal has one to bind.
 
     The namespace launcher seals only a name that exists, and an absent hooks directory
     could be created from inside the sandbox with a hook of the agent's own in it. Only
-    the default spellings, each made 0o700 under a parent directory that exists; any
+    the default spellings and the configured folder (with any missing parents of the
+    folder it resolves to), each made 0o700 under a parent directory that exists; any
     other existing name is left alone. A dangling link is kept, and its absent referent
     is created (like the MCP registry's, with ``_registry_chain_end``) only when the
     referent's parent is a real directory. Never raises, like the MCP registry: a
@@ -595,7 +644,8 @@ def _materialize_kiro_hooks_dirs() -> list[str]:
     the file tools stay refused on it either way.
     """
     created: list[str] = []
-    for target in _default_kiro_hooks_dirs():
+    configured = _configured_kiro_hooks_dirs()
+    for target in dict.fromkeys([*_default_kiro_hooks_dirs(), *configured]):
         try:
             link_value = os.readlink(target)
         except OSError:
@@ -608,6 +658,8 @@ def _materialize_kiro_hooks_dirs() -> list[str]:
                 # A link value may end in "/": create the name the seal lists.
                 referent = os.path.normpath(end[0])
                 parent = os.path.dirname(referent)
+                if configured and referent == os.path.normpath(configured[-1]):
+                    continue  # the configured folder: made below with its parents
                 if stat.S_ISDIR(os.lstat(parent).st_mode):
                     os.mkdir(referent, 0o700)
                     created.append(referent)
@@ -621,19 +673,39 @@ def _materialize_kiro_hooks_dirs() -> list[str]:
                 safe_terminal_line(target),
             )
             continue
-        if os.path.lexists(target) or not os.path.isdir(os.path.dirname(target)):
+        if os.path.lexists(target):
             continue
+        # The configured folder's parents may not exist yet, unlike the default's
+        # (``~/.kiro`` always does): make each missing one 0o700, the owner's own path,
+        # so the folder is present and sealed before any sandbox could create it.
+        missing = [target]
+        if configured and target == configured[-1]:
+            while not os.path.lexists(os.path.dirname(missing[-1])):
+                missing.append(os.path.dirname(missing[-1]))
+        if not os.path.isdir(os.path.dirname(missing[-1])):
+            continue
+        made = False
         try:
-            os.mkdir(target, 0o700)
-        except FileExistsError:
-            continue
+            for name in reversed(missing):
+                try:
+                    os.mkdir(name, 0o700)
+                    made = name == target
+                except FileExistsError:
+                    # Another spawn made it between the check and here: that is success,
+                    # so go on to the next level, but only through a real folder, never
+                    # a link something planted at the name.
+                    if not stat.S_ISDIR(os.lstat(name).st_mode):
+                        raise OSError(errno.ENOTDIR, "not a real folder", name) from None
+            if not stat.S_ISDIR(os.lstat(target).st_mode):
+                raise OSError(errno.ENOTDIR, "not a real folder", target)
         except OSError:
             logger.warning(
                 "could not create %s; hooks left unsealed for this spawn",
                 safe_terminal_line(target),
             )
             continue
-        created.append(target)
+        if made:
+            created.append(target)
     return created
 
 

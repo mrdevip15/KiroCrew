@@ -331,7 +331,17 @@ creating its absent target the same way when the target's folder exists (no pare
 are made); like the MCP registry's, that step never refuses a spawn. Reads are
 unchanged, and Kiro Crew writes no file there. These targets are not part of the
 agents targets, so the delegated-workspace guard (``sandbox_delegation``) refuses no
-new workspace. The seal covers the folder's names, not what a link there points to, and
+new workspace. When `agent.kiro_hooks_dir` names another folder that Kiro Crew accepts
+(`agent.resolved_kiro_hooks_dir`), the readers read that folder instead, so it gets the
+same treatment: `sandbox_seals._configured_kiro_hooks_dirs` adds the setting as written
+and the folder it resolves to, both launchers seal it with the project MCP files
+(`PlanHost.project_mcp_targets`, after any operator write exception, so it never refuses
+an exception that holds it) and an absent one is created the same way, the Windows mask names
+it among its `kiro_cli` folders (`sandbox_windows._kiro_cli_folders`), so a project that is or
+sits in it is refused as the default folder is; when the reader's
+sensitive-path check stalls, the seal seals it anyway if the reader's other rules pass
+(`kiro_hooks.kiro_hooks_dir_within_path_rules`), and `paths._configured_kiro_hooks_targets` puts it on the file-tool write tier,
+read from `config.json` at each check, both as written and as the folder it resolves to. A setting Kiro Crew rejects adds no seal or configured-folder fence; besides one outside `$HOME` or sensitive, that is one that equals or holds `~/.kiro`, the data home or `KIRO_HOME` (`config.paths.kiro_state_roots`) compared without regard to case, one that is or sits inside the agent scratch root (`agent_scratch.scratch_root`, compared the same way), and one whose text contains a `..` path segment. The readers then use the default `~/.kiro/hooks` folder and log a warning; the fix for `..` is to write the path without it. An accepted setting that is a link to a default folder is still pinned. The configured folder's hooks' links and hard links are not walked by the seal (a known limit). The seal is fixed when a runtime launches while the readers and the fence read the setting at each turn, so a running runtime whose setting changes reads hooks from a folder its sandbox does not seal until it is relaunched (a known limit; the user doc says to start a new chat); the rest of this paragraph covers the default folders. The seal covers the folder's names, not what a link there points to, and
 kiro-cli follows a link when it loads a hook, and a hook's command runs a script by any
 name under the folder, through a folder link too (`hooks/lib -> ~/dotfiles/lib`). So the
 hooks folders take the run-later folders' folder-link walk (`sandbox_run_later.link_folder_walk`):

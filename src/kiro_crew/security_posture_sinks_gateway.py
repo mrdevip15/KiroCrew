@@ -1502,4 +1502,12 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "exfiltration-URL redactors (`search_shown_text.installed_text`) "
         "before it is put on one line, and again before it is cut.",
     ),
+    (
+        "A Bot's decision cards",
+        "dashboard/decision_cards.py",
+        "The title, subtitle, answer labels and replies, and the page a Bot puts on a "
+        "decision card, on their way to the owner's dashboard and, for a reply, into the "
+        "Bot's own thread. Each string passes the exfiltration-URL and credential "
+        "redactors before the card is stored, so nothing read back carries one.",
+    ),
 )

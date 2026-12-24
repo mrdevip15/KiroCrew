@@ -374,6 +374,16 @@ export const PREVIEW_AUTOMATIONS = `${PREVIEW_FLAG_PREFIX}automations`
 export const PREVIEW_ASK_KIRO_CREW = `${PREVIEW_FLAG_PREFIX}ask-kiro-crew`
 
 /**
+ * Decision cards: a Bot asks the owner a question with one to four answers, and
+ * the answer goes back to that Bot's chat as one message. Has SERVER behavior:
+ * off, the decision-card routes and the `decision_card` answer origin refuse with
+ * `decision_cards_preview_off`, nothing settles, and `decision_cards.json` is
+ * neither read nor written (`kiro_crew/dashboard/decision_cards.py`). Default OFF,
+ * and OFF is `main`.
+ */
+export const PREVIEW_DECISION_CARDS = `${PREVIEW_FLAG_PREFIX}decision-cards`
+
+/**
  * Every live preview-flag key, the ones the gateway keeps. Each one's name (see
  * {@link previewFlagName}) is a writable `dashboard.feature_previews.<name>` path
  * in the gateway config; `test_feature_previews_config.py` pins this list equal
@@ -409,6 +419,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_BACKGROUND_COMPACTION,
   PREVIEW_AUTOMATIONS,
   PREVIEW_ASK_KIRO_CREW,
+  PREVIEW_DECISION_CARDS,
 ]
 
 /**

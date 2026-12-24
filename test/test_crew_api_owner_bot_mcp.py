@@ -383,6 +383,9 @@ FAULT_STATUS = {
     "hardlink": (409, "invalid_spec"),
     "symlink": (409, "invalid_spec"),
     "broken symlink": (409, "invalid_spec"),
+    "link to itself": (409, "invalid_spec"),
+    "link into a locked folder": (409, "invalid_spec"),
+    "locked parent folder": (503, "capabilities_unavailable"),
     "not a file": (409, "bot_file_required"),
     "too large": (409, "invalid_spec"),
     "bad json": (409, "invalid_spec"),
@@ -408,6 +411,18 @@ def _break(bot, monkeypatch, fault: str) -> None:
     elif fault == "broken symlink":
         path.unlink()
         path.symlink_to(path.parent / "missing.json")
+    elif fault == "link to itself":
+        path.unlink()
+        path.symlink_to(path)
+    elif fault == "link into a locked folder":
+        locked = path.parent.parent / "locked"
+        locked.mkdir()
+        (locked / path.name).write_bytes(path.read_bytes())
+        path.unlink()
+        path.symlink_to(locked / path.name)
+        locked.chmod(0)
+    elif fault == "locked parent folder":
+        path.parent.chmod(0)
     elif fault == "not a file":
         path.unlink()
         path.mkdir()
@@ -436,6 +451,36 @@ def _break(bot, monkeypatch, fault: str) -> None:
         monkeypatch.setattr(mate_capabilities, "has_mate_config", vanish)
 
 
+def _unlock(path: Path, fault: str) -> None:
+    if fault == "no permission":
+        path.chmod(0o600)
+    elif fault == "link into a locked folder":
+        (path.parent.parent / "locked").chmod(0o700)
+    elif fault == "locked parent folder":
+        path.parent.chmod(0o700)
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, not root")
+@pytest.mark.parametrize("raises", [True, False], ids=["is_file raises", "is_file says no"])
+def test_a_link_is_refused_whatever_is_file_does_with_it(bot, monkeypatch, raises) -> None:
+    """Python 3.12's ``is_file()`` raises on a link into a locked folder; later ones may not."""
+    from kiro_crew import mate_capabilities
+
+    def judge(_member):
+        if raises:
+            raise PermissionError(13, "Permission denied")
+        return False
+
+    bot.store(**EXISTING)
+    _break(bot, monkeypatch, "link into a locked folder")
+    monkeypatch.setattr(mate_capabilities, "has_mate_config", judge)
+    try:
+        status, served = bot.send("GET")
+    finally:
+        _unlock(bot.path, "link into a locked folder")
+    assert (status, _code(served)) == (409, "invalid_spec"), served
+
+
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, not root")
 @pytest.mark.parametrize("fault", list(FAULT_STATUS))
 @pytest.mark.parametrize("method,path", ENTRIES, ids=[f"{m}-{p.count('/')}" for m, p in ENTRIES])
@@ -461,8 +506,7 @@ def test_each_failure_of_the_file_answers_its_code(bot, monkeypatch, fault, meth
     try:
         status, served = bot.send(method, path)
     finally:
-        if fault == "no permission":
-            bot.path.chmod(0o600)
+        _unlock(bot.path, fault)
     want, code = FAULT_STATUS[fault]
     assert status == want, served
     if method == "GET":

@@ -105,9 +105,14 @@ class _File:
             worker_additions,
         )
 
+        # Looked at before ``binding_is_mate``, whose ``is_file()`` follows the link.
+        try:
+            linked = _bound_to_a_link(bot)
+        except OSError:
+            raise _Refused(503, "capabilities_unavailable", _UNREAD_BOT_FILE) from None
+        if linked:
+            raise CapabilityError("invalid_spec")
         if not mate_capabilities.binding_is_mate(bot):
-            if _bound_to_a_link(bot):
-                raise CapabilityError("invalid_spec")
             raise _Refused(
                 409,
                 "bot_file_required",

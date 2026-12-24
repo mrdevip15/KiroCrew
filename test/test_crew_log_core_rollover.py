@@ -91,6 +91,22 @@ def test_roll_waits_for_child_outcome(monkeypatch, outcome):
     assert _paths() == [first, first.with_name("log.6.jsonl")]
 
 
+def test_roll_scan_resumes_while_a_child_is_outstanding(monkeypatch):
+    handle = _full(monkeypatch)
+    handle.append("subagent/spawned", {"agent_id": "child", "task": "t"}, src="gateway")
+    starts = []
+    real = store_handle._iter_entries_located
+
+    def spy(path, *args, start=0, **kwargs):
+        starts.append(start)
+        return real(path, *args, start=start, **kwargs)
+
+    monkeypatch.setattr(store_handle, "_iter_entries_located", spy)
+    for _ in range(3):
+        _append(handle)
+    assert starts[0] == 0 and 0 not in starts[1:] and starts == sorted(starts)
+
+
 def test_only_session_units_roll(monkeypatch):
     session = _full(monkeypatch)
     crew = _crew()
@@ -306,6 +322,9 @@ def test_a_foreign_newest_segment_cannot_authorize_a_removal(monkeypatch):
     header, entries = handle.path.read_bytes().split(b"\n", 1)
     foreign = json.dumps({**json.loads(header), "id": "other"}).encode()
     handle.path.write_bytes(foreign + b"\n" + entries)
+    assert store._expired_unit_id(directory, 2**62) is None
+    stale = json.dumps({**json.loads(header), "stale": 1}).encode()
+    handle.path.write_bytes(stale + b"\n" + entries)
     assert store._expired_unit_id(directory, 2**62) is None
 
 

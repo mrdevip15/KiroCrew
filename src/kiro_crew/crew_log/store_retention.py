@@ -425,10 +425,10 @@ def _expired_unit(
         if _store_name(unit_id) != directory.name:
             return None, None, None
         if newest != oldest:
-            # The close that authorizes a removal must come from this unit's own segment.
+            # A close that authorizes a removal must come from a segment with the unit header.
             raw_newest = _read_header_line(newest)
             parsed_newest = _parses_to_object(raw_newest) if raw_newest else None
-            if not parsed_newest or parsed_newest.get("id") != unit_id:
+            if parsed_newest != parsed:
                 return None, None, None
         tail = _scan_tail(newest)
     except FileNotFoundError:

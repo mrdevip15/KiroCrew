@@ -130,6 +130,8 @@ class CrewLog:
         # Whether this handle already gave a unit with no cut counter one. See
         # :meth:`_adopt_cuts_once`.
         "_cuts_adopted",
+        # (segment, bytes scanned, outstanding child ids) from the last roll attempt.
+        "_roll_scan",
         # Weak-referenceable so this handle being dropped is what releases its
         # write ownership. See :meth:`_claim`.
         "__weakref__",
@@ -155,6 +157,7 @@ class CrewLog:
         self._lease_key: str | None = None
         self._lease_finalizer: "weakref.finalize | None" = None
         self._cuts_adopted = False
+        self._roll_scan: "tuple[Path, int, frozenset[str]] | None" = None
         if lease_key is not None:
             # A reference already taken on this handle's behalf -- the repair an
             # ``open`` ran before the instance existed. Adopting it here is what
@@ -526,14 +529,18 @@ class CrewLog:
         header = _read_header_line(path)
         if header is None or target.exists():
             return False
-        # shortcut: rescan the full segment at each turn start while a child is open;
-        # cache the outstanding IDs on the handle if repeated scans become costly.
+        # Resume from the bytes already scanned: the segment only grows under this lock.
+        # shortcut: not reset by a torn-tail truncate; a shorter file rescans from zero.
         from kiro_crew.crew_log import read_budget
 
-        first_seq = _segment_first_seq(path) or 1
-        read_budget.count_read(self._id, "roll", tail.last_seq - first_seq + 1, 0)
-        outstanding: set[str] = set()
-        for entry, _ in _iter_entries_located(path, contains=b'"subagent/'):
+        size = path.stat().st_size
+        seen = self._roll_scan
+        start, outstanding = (seen[1], set(seen[2])) if seen and seen[0] == path else (0, set())
+        if start > size:
+            start, outstanding = 0, set()
+        decoded = 0
+        for entry, _ in _iter_entries_located(path, start=start, contains=b'"subagent/'):
+            decoded += 1
             agent_id = entry.data.get("agent_id")
             if not isinstance(agent_id, str) or not agent_id:
                 continue
@@ -541,6 +548,8 @@ class CrewLog:
                 outstanding.add(agent_id)
             elif entry.type in ("subagent/completed", "subagent/failed"):
                 outstanding.discard(agent_id)
+        read_budget.count_read(self._id, "roll", decoded, 0)
+        self._roll_scan = (path, size, frozenset(outstanding))
         if outstanding:
             return False
         _publish_segment(target, header, lines)

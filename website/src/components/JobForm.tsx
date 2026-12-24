@@ -122,7 +122,7 @@ function intervalFields(secs: number) {
 
 /** Parse a CronJob into initial form state */
 function parseJobDefaults(job?: CronJob) {
-  if (!job) return { name: '', message: '', savedName: '', savedMessage: '', agent: '', model: '', channel: '', telegramTarget: '', savedTelegramTarget: '', approvalMode: '', silent: false, strictSchedule: false, waitForHostSignIn: null as boolean | null, savedWaitForHostSignIn: null as boolean | null, hideInChat: false, minimalContext: false, chatFolderId: '', newChatPerRun: false, freshTab: false, jobKind: 'message' as JobKind, crewApiSchedule: false, schedMode: 'interval' as const, intVal: 1, intUnit: 'hours' as const, savedEverySecs: 0, weekDays: [] as number[], weekTime: '09:00', cronExpr: '', onceAt: '', savedTimeoutSecs: DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(DEFAULT_RUN_LIMIT_SECS) }
+  if (!job) return { name: '', message: '', savedName: '', savedMessage: '', agent: '', model: '', channel: '', telegramTarget: '', savedTelegramTarget: '', approvalMode: '', silent: false, strictSchedule: false, waitForHostSignIn: null as boolean | null, savedWaitForHostSignIn: null as boolean | null, hideInChat: false, minimalContext: false, freshSession: false, savedFreshSession: false, chatFolderId: '', newChatPerRun: false, freshTab: false, jobKind: 'message' as JobKind, crewApiSchedule: false, schedMode: 'interval' as const, intVal: 1, intUnit: 'hours' as const, savedEverySecs: 0, weekDays: [] as number[], weekTime: '09:00', cronExpr: '', onceAt: '', savedTimeoutSecs: DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(DEFAULT_RUN_LIMIT_SECS) }
   const isInterval = !!(job.every_secs || (job.schedule || '').match(/^every\s+\d+/))
   const secs = job.every_secs || (() => { const m = (job.schedule || '').match(/^every\s+(\d+)\s*([smh])/); if (!m) return 3600; return parseInt(m[1]) * (m[2] === 'h' ? 3600 : m[2] === 'm' ? 60 : 1) })()
   const { intVal, intUnit } = intervalFields(secs)
@@ -162,7 +162,7 @@ function parseJobDefaults(job?: CronJob) {
   // Only a Telegram pin is shown; a pin on another channel is left as it is.
   const telegramTarget = job.channel_type === TELEGRAM_CHANNEL ? job.target_id || '' : ''
   const waitForHostSignIn = job.wait_for_host_sign_in === undefined ? null : job.wait_for_host_sign_in !== false
-  return { name: job.name, message: job.message, savedName: job.name, savedMessage: job.message, agent: job.agent || '', model: job.model || '', channel: job.channel || '', telegramTarget, savedTelegramTarget: telegramTarget, approvalMode: job.approval_mode || '', silent: job.silent || false, strictSchedule: job.strict_schedule || false, waitForHostSignIn, savedWaitForHostSignIn: waitForHostSignIn, hideInChat: job.hide_in_chat || false, minimalContext: job.minimal_context || false, chatFolderId: job.chat_folder_id || '', newChatPerRun: job.new_chat_per_run || false, freshTab: job.on_tab_close === 'fresh', jobKind: jobKindOf(job), crewApiSchedule: !!job.crew_api_schedule, schedMode, intVal, intUnit, savedEverySecs: isInterval ? secs : 0, weekDays, weekTime, cronExpr: cronRaw, onceAt: '', savedTimeoutSecs: job.timeout_secs || DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(job.timeout_secs || DEFAULT_RUN_LIMIT_SECS) }
+  return { name: job.name, message: job.message, savedName: job.name, savedMessage: job.message, agent: job.agent || '', model: job.model || '', channel: job.channel || '', telegramTarget, savedTelegramTarget: telegramTarget, approvalMode: job.approval_mode || '', silent: job.silent || false, strictSchedule: job.strict_schedule || false, waitForHostSignIn, savedWaitForHostSignIn: waitForHostSignIn, hideInChat: job.hide_in_chat || false, minimalContext: job.minimal_context || false, freshSession: job.persistent_session === false, savedFreshSession: job.persistent_session === false, chatFolderId: job.chat_folder_id || '', newChatPerRun: job.new_chat_per_run || false, freshTab: job.on_tab_close === 'fresh', jobKind: jobKindOf(job), crewApiSchedule: !!job.crew_api_schedule, schedMode, intVal, intUnit, savedEverySecs: isInterval ? secs : 0, weekDays, weekTime, cronExpr: cronRaw, onceAt: '', savedTimeoutSecs: job.timeout_secs || DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(job.timeout_secs || DEFAULT_RUN_LIMIT_SECS) }
 }
 
 /** True when the typed cron text has the five fields the save check asks for. */
@@ -209,6 +209,12 @@ function buildBody(
     // Sent as false too, so turning it off persists. Only an agent job opens a
     // chat tab, which is why a script or command job never carries it.
     body.new_chat_per_run = f.newChatPerRun
+    // Sent only when the reader chose it: a new job already defaults to one
+    // session (a fresh one per run under a new chat per run), and an edit that
+    // leaves the switch alone must not re-persist the job.
+    if (isEdit ? f.freshSession !== f.savedFreshSession : f.freshSession) {
+      body.persistent_session = !(f.freshSession || f.newChatPerRun)
+    }
     body.on_tab_close = f.freshTab ? 'fresh' : 'resume'
   }
   if (!crewApi && (isEdit || f.channel)) body.channel = f.channel
@@ -458,8 +464,24 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   const [savedWaitForHostSignIn] = useState(defaults.waitForHostSignIn)
   const [hideInChat, setHideInChat] = useState(defaults.hideInChat)
   const [minimalContext, setMinimalContext] = useState(defaults.minimalContext)
-  const [chatFolderId, setChatFolderId] = useState(defaults.chatFolderId)
+  const [freshSession, setFreshSession] = useState(defaults.freshSession)
   const [newChatPerRun, setNewChatPerRun] = useState(defaults.newChatPerRun)
+  const [chatFolderId, setChatFolderId] = useState(defaults.chatFolderId)
+  // The stored values the two switches and the folder were seeded from: an edit
+  // sends Fresh session only when it moved. Like `timeLimitBase`, they follow a
+  // `job` re-fetched while the form is open, and an untouched control follows
+  // too. The switches move together: a new chat per run that stays on keeps a
+  // fresh session on, or each switch would lock the other.
+  const [stored, setStored] = useState(defaults)
+  if (defaults.freshSession !== stored.freshSession || defaults.newChatPerRun !== stored.newChatPerRun || defaults.chatFolderId !== stored.chatFolderId) {
+    // One session picked here (fresh turned off) keeps a new chat per run off.
+    const followsNewChat = newChatPerRun === stored.newChatPerRun && (freshSession || !stored.freshSession)
+    const nextNewChat = followsNewChat ? defaults.newChatPerRun : newChatPerRun
+    setNewChatPerRun(nextNewChat)
+    setFreshSession(nextNewChat || (freshSession === stored.freshSession ? defaults.freshSession : freshSession))
+    setChatFolderId(chatFolderId === stored.chatFolderId ? defaults.chatFolderId : chatFolderId)
+    setStored(defaults)
+  }
   const [freshTab, setFreshTab] = useState(defaults.freshTab)
   // Edit-only, and only when the gateway reports the job's limit: without the
   // stored value the field would show a guess, and saving it would write that
@@ -540,7 +562,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
     approvalMode !== defaults.approvalMode ||
     silent !== init.silent || strictSchedule !== defaults.strictSchedule || (waitForHostSignIn ?? true) !== (savedWaitForHostSignIn ?? true) ||
     hideInChat !== defaults.hideInChat || schedMode !== init.schedMode ||
-    minimalContext !== defaults.minimalContext ||
+    minimalContext !== defaults.minimalContext || freshSession !== stored.freshSession ||
     chatFolderId !== defaults.chatFolderId || newChatPerRun !== defaults.newChatPerRun ||
     freshTab !== defaults.freshTab ||
     autoPause !== initialAutoPause || alertAfter !== initialAlertAfter || tz !== initialTz ||
@@ -600,6 +622,8 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   // model, approval, minimal-context or channel settings, so the form leaves them out.
   const crewApiSchedule = defaults.crewApiSchedule
   const offersAgentSettings = !isLlmless && !crewApiSchedule
+  // The store refuses a new chat per run on a job that runs a sequence of agents.
+  const offersNewChatPerRun = offersAgentSettings && (job?.agent_sequence ?? []).length <= 1
 
   // Recomputed as the prompt is typed, which is why it is a local regex pass
   // and not a round trip. Reads minimalContext too, so the hint stops once the
@@ -675,11 +699,11 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
    *  "turn off Hide in chat to use this" -- which would be a lie if unchecking
    *  came back to an empty picker. */
   /** A job has a tab to file when it keeps one session or starts each run in a
-   *  new chat (each run's newly opened tab is filed). An existing stateless job
-   *  with the switch off (`persistent_session=false`, chosen when a job is
-   *  created -- this form never edits it) opens no tab, so the backend refuses a
-   *  folder on it at save time; saying so here is cheaper than a 400 under Save. */
-  const plainStateless = job?.persistent_session === false && !newChatPerRun
+   *  new chat (each run's newly opened tab is filed). A job on a fresh session
+   *  each run (`persistent_session=false`) with the switch off opens no tab, so
+   *  the backend refuses a folder on it at save time; saying so here is cheaper
+   *  than a 400 under Save. */
+  const plainStateless = freshSession && !newChatPerRun
   const chatFolderUnavailable = hideInChat || plainStateless
   /** Which reason the picker is refusing input, or what filing does for this job.
    *  A job with no tab to file is named first: its save drops the folder, so the
@@ -691,21 +715,26 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
       : newChatPerRun
         ? i18nT('components.jobForm.chat_folder_new_chat_per_run')
         : i18nT('components.jobForm.chat_folder_description')
-  /** `new_chat_per_run` needs a fresh session per run. The form picks that only
-   *  when it creates a job (checking the switch makes the new job stateless), so
-   *  an existing job that keeps one session is refused here rather than silently
-   *  turned stateless by a save. Under Hide in chat no run opens a tab at all. */
-  const keepsOneSession = !!job && job.persistent_session !== false
+  /** `new_chat_per_run` needs a fresh session per run. Checking it on a new job
+   *  makes the job stateless; an existing job that keeps one session is refused
+   *  until "Fresh session each run" is on, rather than silently turned stateless
+   *  by a save. Under Hide in chat no run opens a tab at all. */
+  const keepsOneSession = !!job && !freshSession
   const newChatPerRunUnavailable = hideInChat || keepsOneSession
   const newChatPerRunHint = hideInChat
     ? i18nT('components.jobForm.new_chat_per_run_hidden_in_chat')
     : keepsOneSession
       ? i18nT('components.jobForm.new_chat_per_run_keeps_one_session')
       : i18nT('components.jobForm.new_chat_per_run_description')
+  /** A new chat per run already starts each run on a fresh session, so while it
+   *  is on this switch reads on and takes no input. That lock stays visible; what
+   *  the switch does goes in its tip. */
+  const freshSessionLock = newChatPerRun ? i18nT('components.jobForm.fresh_session_per_run_new_chat') : undefined
+  const freshSessionHint = newChatPerRun ? undefined : i18nT('components.jobForm.fresh_session_per_run_hint')
   /** `on_tab_close` acts on the job's own tab: a job hidden in chat, starting
    *  a new chat per run, or on a fresh session every run has none to reopen.
    *  The no-tab cause is named first: turning Hide in chat off would not lift it. */
-  const freshTabNoTab = newChatPerRun || job?.persistent_session === false
+  const freshTabNoTab = newChatPerRun || freshSession
   const freshTabUnavailable = hideInChat || freshTabNoTab
   const freshTabHint = freshTabNoTab
     ? i18nT('components.jobForm.fresh_tab_after_close_no_tab')
@@ -788,7 +817,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
       setSaving(false)
       return
     }
-    const f = { name, message: msg, savedName, savedMessage, agent: locked ?? agent, model, channel, telegramTarget, savedTelegramTarget: initialTelegramTarget, approvalMode, silent, strictSchedule, waitForHostSignIn, savedWaitForHostSignIn, hideInChat, minimalContext, chatFolderId: submittedChatFolderId, newChatPerRun, freshTab, jobKind, crewApiSchedule, schedMode, intVal, intUnit, savedEverySecs: defaults.savedEverySecs, weekDays, weekTime, cronExpr, onceAt, savedTimeoutSecs: timeLimitBase, timeLimitMin }
+    const f = { name, message: msg, savedName, savedMessage, agent: locked ?? agent, model, channel, telegramTarget, savedTelegramTarget: initialTelegramTarget, approvalMode, silent, strictSchedule, waitForHostSignIn, savedWaitForHostSignIn, hideInChat, minimalContext, freshSession, savedFreshSession: stored.freshSession, chatFolderId: submittedChatFolderId, newChatPerRun, freshTab, jobKind, crewApiSchedule, schedMode, intVal, intUnit, savedEverySecs: defaults.savedEverySecs, weekDays, weekTime, cronExpr, onceAt, savedTimeoutSecs: timeLimitBase, timeLimitMin }
     const body = buildBody(f, tz, setError, !!job, job ? undefined : prefill)
     if (!body) { setSaving(false); return }
     // Sent only when changed, so an unrelated edit never rewrites the limit
@@ -844,7 +873,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
         setSaving(false)
         return
       }
-      if (!job) { setName(''); setMsg(''); setWeekDays([]); setIntVal(1); setChannel(''); setTelegramTarget(''); setModel(''); setApprovalMode(''); setSilent(false); setStrictSchedule(false); setHideInChat(false); setMinimalContext(false); setChatFolderId(''); setNewChatPerRun(false); setFreshTab(false) }
+      if (!job) { setName(''); setMsg(''); setWeekDays([]); setIntVal(1); setChannel(''); setTelegramTarget(''); setModel(''); setApprovalMode(''); setSilent(false); setStrictSchedule(false); setHideInChat(false); setMinimalContext(false); setChatFolderId(''); setFreshSession(false); setNewChatPerRun(false); setFreshTab(false) }
       // Cleared BEFORE onSaved, so `onSavingChange` is symmetric: it reports
       // false on EVERY outcome, not only on failure. An asymmetric version made
       // the flag a host's problem to unlearn — a host that lifts it out of its
@@ -997,7 +1026,8 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           {waitSwitchShown && <label htmlFor="jobform-wait-host-sign-in" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-wait-host-sign-in" aria-label={i18nT('components.jobForm.wait_for_host_sign_in')} type="checkbox" checked={waitForHostSignIn ?? true} onChange={e => setWaitForHostSignIn(e.target.checked)} /> {i18nT('components.jobForm.wait_for_host_sign_in')}</label>}
           {!crewApiSchedule && (<>
           <label htmlFor="jobform-hide-in-chat" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-hide-in-chat" aria-label={i18nT('components.jobForm.hide_in_chat')} type="checkbox" checked={hideInChat} onChange={e => setHideInChat(e.target.checked)} /> {i18nT('components.jobForm.hide_in_chat')}</label>
-          <label htmlFor="jobform-new-chat-per-run" title={newChatPerRunHint} className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-new-chat-per-run" aria-label={i18nT('components.jobForm.new_chat_per_run')} type="checkbox" checked={newChatPerRun} disabled={newChatPerRunUnavailable} onChange={e => setNewChatPerRun(e.target.checked)} /> {i18nT('components.jobForm.new_chat_per_run')}</label>
+          <label htmlFor="jobform-fresh-session" title={freshSessionLock ?? freshSessionHint} className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-fresh-session" aria-label={i18nT('components.jobForm.fresh_session_per_run')} type="checkbox" checked={freshSession || newChatPerRun} disabled={newChatPerRun} onChange={e => setFreshSession(e.target.checked)} /> {i18nT('components.jobForm.fresh_session_per_run')}</label>
+          {offersNewChatPerRun && <label htmlFor="jobform-new-chat-per-run" title={newChatPerRunHint} className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-new-chat-per-run" aria-label={i18nT('components.jobForm.new_chat_per_run')} type="checkbox" checked={newChatPerRun} disabled={newChatPerRunUnavailable} onChange={e => setNewChatPerRun(e.target.checked)} /> {i18nT('components.jobForm.new_chat_per_run')}</label>}
           <label htmlFor="jobform-fresh-tab" title={freshTabHint} className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-fresh-tab" aria-label={i18nT('components.jobForm.fresh_tab_after_close')} type="checkbox" checked={freshTab} disabled={freshTabUnavailable} onChange={e => setFreshTab(e.target.checked)} /> {i18nT('components.jobForm.fresh_tab_after_close')}</label>
           <label htmlFor="jobform-minimal-context" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-minimal-context" aria-label={i18nT('components.jobForm.minimal_context')} type="checkbox" checked={minimalContext} onChange={e => setMinimalContext(e.target.checked)} /> {i18nT('components.jobForm.minimal_context')}</label>
           </>)}
@@ -1190,6 +1220,17 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
         )}
         {offersAgentSettings && (
           <SettingsToggle
+            /* no-config-key: a cron job field, not config.json */
+            label={i18nT('components.jobForm.fresh_session_per_run')}
+            description={freshSessionLock}
+            hint={freshSessionHint}
+            checked={freshSession || newChatPerRun}
+            onChange={setFreshSession}
+            disabled={newChatPerRun}
+          />
+        )}
+        {offersNewChatPerRun && (
+          <SettingsToggle
             label={i18nT('components.jobForm.new_chat_per_run')}
             description={newChatPerRunHint}
             checked={newChatPerRun}
@@ -1317,6 +1358,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
             <SettingsToggle
               label={i18nT('components.jobForm.minimal_context')}
               description={i18nT(privateMember ? 'components.jobForm.private_minimal_context_description' : 'components.jobForm.minimal_context_description')}
+              hint={privateMember ? undefined : i18nT('components.jobForm.minimal_context_hint')}
               checked={minimalContext}
               onChange={setMinimalContext}
             />

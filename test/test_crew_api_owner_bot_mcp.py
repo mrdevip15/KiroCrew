@@ -750,3 +750,41 @@ def test_an_unreadable_registration_keeps_the_files_lines_and_label(bot, app_val
     monkeypatch.setattr(bridges, "registered_app_mcp_servers", fail)
     _, served = bot.send("GET", f"{BASE}/notes:web")
     assert (served["url"], served["headers"]) == ("https://old.example.com", {})
+
+
+#: One name, as the shared worker template and the Bot's file may each hold it.
+SHAPES = {"absent": ..., "null": None, "not a dict": "x", "entry": {"command": "/bin/x"}}
+
+
+@pytest.mark.parametrize("selected", [True, False], ids=["selected", "not selected"])
+@pytest.mark.parametrize("own", list(SHAPES), ids=[f"bot-{k}" for k in SHAPES])
+@pytest.mark.parametrize("shared", list(SHAPES), ids=[f"base-{k}" for k in SHAPES])
+def test_the_list_is_what_the_worker_merge_takes_from_the_file(
+    bot, monkeypatch, shared, own, selected
+) -> None:
+    from kiro_crew import mate_worker
+    from kiro_crew.agent_sdk import agent_specs
+
+    base: dict[str, Any] = {"mcpServers": {"keep": {"command": "/bin/keep"}}}
+    if SHAPES[shared] is not ...:
+        base["mcpServers"]["x"] = SHAPES[shared]
+    monkeypatch.setattr(
+        agent_specs, "load_agent_spec", lambda *_a, **_kw: json.loads(json.dumps(base))
+    )
+    servers: dict[str, Any] = {"mine": COMMAND}
+    if SHAPES[own] is not ...:
+        servers["x"] = SHAPES[own]
+    bot.store(tools=["@x"] if selected else [], mcpServers=servers)
+    status, served = bot.send("GET")
+    if own in ("null", "not a dict"):
+        # The shared reader refuses the file, as the Capabilities page does.
+        assert (status, _code(served)) == (409, "invalid_spec"), served
+        return
+    spec = json.loads(bot.path.read_text(encoding="utf-8"))
+    merged = mate_worker.merge_worker_spec(base, mate_worker.worker_additions(base, spec))
+    taken = set(merged["mcpServers"]) - set(mate_worker._servers(base["mcpServers"]))
+    assert status == 200, served
+    assert {row["name"] for row in served["data"]} == taken
+    for name in {"x", "mine", "keep"}:
+        status, _ = bot.send("GET", ONE, server=name)
+        assert status == (200 if name in taken else 404), name

@@ -99,7 +99,11 @@ class _File:
         from kiro_crew import mate_capabilities
         from kiro_crew.agent_sdk import agent_specs
         from kiro_crew.config.paths import mate_agents_dir
-        from kiro_crew.mate_worker import MATE_WORKER_AGENT, _use_registered_app_launch_lines
+        from kiro_crew.mate_worker import (
+            MATE_WORKER_AGENT,
+            _use_registered_app_launch_lines,
+            worker_additions,
+        )
 
         if not mate_capabilities.binding_is_mate(bot):
             if _bound_to_a_link(bot):
@@ -124,12 +128,10 @@ class _File:
             base = agent_specs.load_agent_spec(mate_agents_dir(), MATE_WORKER_AGENT)
         except agent_specs.AgentSpecUnreadable:
             raise _Refused(503, "capabilities_unavailable", _UNREAD_WORKER_FILE) from None
-        servers = base.get("mcpServers")
-        #: The worker's own servers. One wins over an entry of the Bot's file with exactly its
-        #: name (``mate_worker.worker_additions``); a name in another case is the file's own.
-        self.base = {str(n) for n in servers} if isinstance(servers, dict) else set()
+        #: The servers the worker merge takes from the Bot's file, decided by the merge itself.
+        added = worker_additions(base, self.spec)["mcpServers"]
         self.servers: dict[str, dict[str, Any]] = {
-            name: entry for name, entry in self.rows["mcpServers"].items() if name not in self.base
+            name: entry for name, entry in self.rows["mcpServers"].items() if name in added
         }
         # An app's server starts as the app registers it now, whatever the file says.
         written = dict(self.servers)

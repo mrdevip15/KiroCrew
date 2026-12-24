@@ -30,8 +30,10 @@
  * relay-crew-notice.js: the Crew offline, access not granted or denied, remote
  * access off for the account, the relay refusing the page twice), or when the
  * window reports the Crew unreachable (its retries ran out). The
- * renewal is stopped either way, so nothing retries behind the notice. Check
- * again is one fresh attempt through `restart`; a refusal puts the notice back.
+ * renewal is stopped either way. Check again is one fresh attempt through
+ * `restart`; a refusal puts the notice back. The unavailable notice also
+ * runs Check again by itself (AUTO_CHECK_STEPS_S), so a host that was only
+ * restarting comes back with no click; the other notices wait for the person.
  * Access refusals are noticed at the next renewal, up to 240 s after the change.
  */
 
@@ -45,6 +47,10 @@ const { REFUSED_STATUSES } = require("./relay-crew-renewal");
 // refused this shell's secret, which rotates per gateway start) backs off.
 const RENEWAL_CODE = Object.freeze({ RELAY_VIEWER_OFF: "NOT_SET_UP", UNAVAILABLE: "UNREACHABLE" });
 
+// The waits before each automatic Check again while the unavailable notice is
+// up; the last one repeats until the Crew answers or the window closes.
+const AUTO_CHECK_STEPS_S = Object.freeze([10, 20, 30]);
+
 // Main to the opening dashboard: `{ endpointId, type: "chord", index }`,
 // `{ endpointId, type: "theme", dark }` (dark: true, false or null),
 // `{ endpointId, type: "header", header }` (header: true or false, whether the pane's page
@@ -55,8 +61,11 @@ const PANE_EVENT = "relay-crew:pane-event";
 // `openPane` puts the Crew in the main window instead of a window of its own
 // (the pane in relay-crew-window.js); `open` uses it only when handed a
 // pane. Its handle has the window's shape, so everything below serves both.
-function createRelayCrewOpener({ requestToken, openWindow, openPane, createRenewal, createTokenHolder, partitionCleared, log }) {
-  // endpointId -> { win, holder, renewal, crew, dashboard } for each open
+function createRelayCrewOpener({
+  requestToken, openWindow, openPane, createRenewal, createTokenHolder, partitionCleared, log,
+  timers = { setTimeout, clearTimeout },
+}) {
+  // endpointId -> { win, holder, renewal, crew, dashboard, hidden } for each open
   // window or pane; `dashboard` is set for a pane only.
   const windows = new Map();
   const opening = new Map();
@@ -110,6 +119,7 @@ function createRelayCrewOpener({ requestToken, openWindow, openPane, createRenew
     const entries = [...windows];
     windows.clear();
     for (const [endpointId, entry] of entries) {
+      stopAutoCheck(entry);
       try { entry.renewal.stop(); } catch { /* still close the window */ }
       try { entry.win.close(); } catch { /* already gone */ }
       say(endpointId, `closed (${reason})`);
@@ -122,11 +132,34 @@ function createRelayCrewOpener({ requestToken, openWindow, openPane, createRenew
     entry.notice = kind;
     try { entry.win.showNotice(noticeText(kind, entry.crew && entry.crew.name)); } catch { /* window gone */ }
     say(endpointId, `notice (${kind})`);
+    if (kind === NOTICE.UNAVAILABLE) scheduleAutoCheck(endpointId, entry);
+    else stopAutoCheck(entry);
   }
 
-  function wire(entry) {
-    entry.renewal.attach(entry.win);
-    entry.win.onVisibilityChange((hidden) => entry.renewal.setHidden(hidden));
+  function stopAutoCheck(entry) {
+    if (entry.autoCheck) timers.clearTimeout(entry.autoCheck);
+    entry.autoCheck = null;
+  }
+
+  // One Check again after the next step's wait, run only if the same window
+  // still shows the unavailable notice. A refusal shows the notice again,
+  // which schedules the next one; an attempt that ends with no notice shown
+  // (it threw) schedules it here.
+  function scheduleAutoCheck(endpointId, entry) {
+    stopAutoCheck(entry);
+    const tries = entry.autoChecks || 0;
+    entry.autoChecks = tries + 1;
+    const wait = AUTO_CHECK_STEPS_S[Math.min(tries, AUTO_CHECK_STEPS_S.length - 1)];
+    const waiting = () => windows.get(endpointId) === entry && !entry.win.isClosed()
+      && entry.notice === NOTICE.UNAVAILABLE && entry.renewal.isStopped();
+    entry.autoCheck = timers.setTimeout(() => {
+      entry.autoCheck = null;
+      if (!waiting()) return;
+      // A timer is not the person: the window reloads where it is, unfocused.
+      once(endpointId, () => restart(endpointId, entry)).then(() => {
+        if (!entry.autoCheck && waiting()) scheduleAutoCheck(endpointId, entry);
+      });
+    }, wait * 1000);
   }
 
   async function openNew(endpointId, pane) {
@@ -147,6 +180,7 @@ function createRelayCrewOpener({ requestToken, openWindow, openPane, createRenew
       return { ok: false, error: "UNAVAILABLE" };
     }
     let win;
+    let opened;
     try {
       const opts = { endpointId, crewUrl: crew.crewUrl, relayDomain: crew.relayDomain, title: crew.name, getToken: holder.current };
       win = pane
@@ -160,8 +194,20 @@ function createRelayCrewOpener({ requestToken, openWindow, openPane, createRenew
           menuReload: (o) => reloadCrew(endpointId, o),
         })
         : openWindow(opts);
-      wire({ win, renewal });
-      win.onClosed(() => { if (windows.get(endpointId)?.win === win) windows.delete(endpointId); });
+      opened = { win, holder, renewal, crew, dashboard: pane ? pane.dashboard : null, hidden: false };
+      renewal.attach(win);
+      // Kept on the entry too: the window reports changes only, so a restart
+      // hands its new renewal the last one.
+      win.onVisibilityChange((hidden) => {
+        opened.hidden = hidden;
+        opened.renewal.setHidden(hidden);
+      });
+      win.onClosed(() => {
+        const entry = windows.get(endpointId);
+        if (entry?.win !== win) return;
+        stopAutoCheck(entry);
+        windows.delete(endpointId);
+      });
       // A pane's switch chord and its close go to the dashboard that opened it,
       // and to nothing else: the pane's own page has no preload to hear them.
       if (pane) {
@@ -179,7 +225,7 @@ function createRelayCrewOpener({ requestToken, openWindow, openPane, createRenew
         if (win.onHeaderDrawn) win.onHeaderDrawn((drawn) => tell({ type: "header", header: drawn === true }));
         win.onClosed(() => tell({ type: "closed" }));
       }
-      // Registered once per window, not in wire(): a restart re-wires the same window.
+      // Registered once per window: a restart keeps the same window and entry.
       win.onUnreachable(() => {
         const entry = windows.get(endpointId);
         if (!entry || entry.win !== win) return;
@@ -193,13 +239,13 @@ function createRelayCrewOpener({ requestToken, openWindow, openPane, createRenew
       win.onMainFrameStatus((status) => {
         const entry = windows.get(endpointId);
         if (!entry || entry.win !== win || entry.notice || !REFUSED_STATUSES.includes(status)) return;
-        if (entry.renewal.isStopped()) once(endpointId, () => restart(endpointId, entry));
+        if (entry.renewal.isStopped()) restartAndFocus(endpointId, entry);
       });
       win.onNoticeAction((action) => {
         const entry = windows.get(endpointId);
         if (!entry || entry.win !== win) return;
         if (action === "close") { try { win.close(); } catch { /* already gone */ } return; }
-        if (action === "check" && entry.renewal.isStopped()) once(endpointId, () => restart(endpointId, entry));
+        if (action === "check" && entry.renewal.isStopped()) restartAndFocus(endpointId, entry);
       });
     } catch {
       renewal.stop();
@@ -207,7 +253,7 @@ function createRelayCrewOpener({ requestToken, openWindow, openPane, createRenew
       say(endpointId, "UNAVAILABLE");
       return { ok: false, error: "UNAVAILABLE" };
     }
-    windows.set(endpointId, { win, holder, renewal, crew, dashboard: pane ? pane.dashboard : null });
+    windows.set(endpointId, opened);
     say(endpointId, "opened");
     return { ok: true };
   }
@@ -248,12 +294,21 @@ function createRelayCrewOpener({ requestToken, openWindow, openPane, createRenew
     entry.renewal = renewal;
     entry.crew = crew;
     entry.notice = null;
-    wire(entry);
+    stopAutoCheck(entry);
+    entry.autoChecks = 0;
+    renewal.attach(entry.win);
+    renewal.setHidden(entry.hidden);
     entry.win.reload({ ignoreCache });
-    // A window of its own comes forward; a pane's tab is the dashboard's to show.
-    entry.win.focus();
     say(endpointId, "renewed");
     return { ok: true };
+  }
+
+  // A restart that brings the window forward, also when it joins an automatic
+  // check already in flight. A pane's tab is the dashboard's to show.
+  async function restartAndFocus(endpointId, entry, opts) {
+    const res = await once(endpointId, () => restart(endpointId, entry, opts));
+    if (res.ok && !entry.win.isClosed()) entry.win.focus();
+    return res;
   }
 
   function once(endpointId, run) {
@@ -271,7 +326,7 @@ function createRelayCrewOpener({ requestToken, openWindow, openPane, createRenew
   function reloadCrew(endpointId, { ignoreCache = false } = {}) {
     const entry = windows.get(endpointId);
     if (!entry || entry.win.isClosed()) return Promise.resolve({ ok: false, error: "UNAVAILABLE" });
-    if (entry.renewal.isStopped()) return once(endpointId, () => restart(endpointId, entry, { ignoreCache }));
+    if (entry.renewal.isStopped()) return restartAndFocus(endpointId, entry, { ignoreCache });
     entry.win.reload({ ignoreCache });
     say(endpointId, "reloaded");
     return Promise.resolve({ ok: true });
@@ -282,7 +337,7 @@ function createRelayCrewOpener({ requestToken, openWindow, openPane, createRenew
   function openOrFocus(endpointId, pane) {
     const existing = windows.get(endpointId);
     if (existing && !existing.win.isClosed()) {
-      if (existing.renewal.isStopped()) return once(endpointId, () => restart(endpointId, existing));
+      if (existing.renewal.isStopped()) return restartAndFocus(endpointId, existing);
       // A window left on the relay's error page loads the Crew again, so
       // choosing it in the switcher recovers it instead of only raising it.
       const stale = typeof existing.win.showsError === "function" && existing.win.showsError();

@@ -171,14 +171,26 @@ async def add(
         if t.cancelled():
             return
         exc = t.exception()
-        # A conflict refusal is the 409 this add's caller already surfaces, so it is
-        # an answer rather than a fault; every other exception keeps its warning.
-        if exc is None or isinstance(exc, MonitorUpdateConflict):
+        # An occupied slot is the 409 a waiting caller already holds, so it is an
+        # answer rather than a fault. A cancelled caller never sees it, so it is logged.
+        answered = (
+            isinstance(exc, MonitorUpdateConflict)
+            and str(exc) == SLOT_TAKEN
+            and not outer.cancelled()
+        )
+        if exc is None or answered:
             return
         logger.warning("AutoNudge: detached add() failed", exc_info=exc)
 
+    # Registered before the shield's own callback, so it runs while ``outer`` still
+    # shows whether the caller was cancelled.
     inner.add_done_callback(_finish)
-    return await asyncio.shield(inner)
+    outer = asyncio.shield(inner)
+    return await outer
+
+
+#: The refusal of a create-only add on an occupied slot.
+SLOT_TAKEN = "session already has an automation"
 
 
 def _mint_loop_id(self: AutoNudgeService, requested: str | None) -> str:
@@ -390,7 +402,7 @@ async def _add_unserialized(
                 and not displaces_default
                 and (existing.active or not replace_stopped)
             ):
-                raise MonitorUpdateConflict("session already has an automation")
+                raise MonitorUpdateConflict(SLOT_TAKEN)
             existing_monitor = existing.monitor
             if (
                 not replace_existing

@@ -17,6 +17,23 @@ open, the host does not derive the Customize tour from the completion flags, so
 only one first-run chapter is on screen; the importer's own exits open the next
 chapter.
 
+A reload during the Customize tour resumes it from two browser keys
+`website/src/components/OnboardingFlow.tsx` owns: `mc-onboarding-step` in
+`sessionStorage` (this tab's step, which wins) and `localStorage` (the step a tab
+without its own starts from), and `mc-onboarding-profile` in `sessionStorage`
+(the About you fields changed but not yet saved: `role`, `other`, `tech`). A field
+in that draft is shown over the saved `dashboard.user_*` value and counts as
+unsaved, so Continue or Skip writes it when it differs from the last config read;
+other fields come from config (About you says so when it cannot be read), and an
+unusable draft value is ignored. A failed save leaves only the fields
+that failed in the draft (a saved one follows config again), and it is removed when Continue saves the answers. When
+Skip or Escape fails to save on another step, the tour moves to About you, where
+the error shows, before a second press discards the answers. Each tab reloads to its own step and draft,
+whatever another tab does. Both keys
+are removed when the tour ends or the user is onboarded by any path, and neither
+is read or written once `mc-onboarded` is set, so an `/onboarding` replay after
+first run starts at step 1 with the saved answers.
+
 The module is a **projection**, not a mirror: it reads a foreign layout and
 writes only into Kiro Crew's own containers through Kiro Crew's own APIs. It never
 invents a storage format, never writes a file Kiro Crew does not otherwise read,

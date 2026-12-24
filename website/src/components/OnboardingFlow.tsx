@@ -17,7 +17,9 @@ import { apiErrorCode, CONFIG_UNREADABLE_CODE, configUnreadableAnswersMessage, s
 import { api, type KasBundleStatus } from '../api/client'
 import { capRoleOther, clampRoleOther } from '../lib/userProfile'
 import { ROLE_SLUGS, TECH_SLUGS } from '../lib/profileOptions'
-import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
+import {
+  safeGetItem, safeGetSessionItem, safeRemoveItem, safeRemoveSessionItem, safeSetItem, safeSetSessionItem,
+} from '../utils/safeStorage'
 
 import { i18nT } from '../i18n/t'
 import { useDocumentImeLatch, useImeGuard } from '../hooks/useImeGuard'
@@ -114,6 +116,8 @@ const LAST_STEP = 5
  * resumes it. `mc-onboarded` is written only when the tour ends, so without
  * this a reload anywhere in steps 2-5 reopened the flow at step 1 and the user
  * met "Pick your look" again on every reload until they reached "Done".
+ * Kept twice: in sessionStorage, so a reload returns to this tab's own step
+ * whatever another tab does, and in localStorage for a tab that has none yet.
  * Removed when the flow ends and whenever the user becomes onboarded by any
  * path; ignored once `mc-onboarded` is set, so a
  * `/onboarding` replay never resumes a stale step.
@@ -126,8 +130,43 @@ function alreadyOnboarded(): boolean {
 
 function resumedStep(): number {
   if (alreadyOnboarded()) return 1
-  const saved = Number(safeGetItem(TOUR_STEP_KEY))
+  const saved = Number(safeGetSessionItem(TOUR_STEP_KEY) ?? safeGetItem(TOUR_STEP_KEY))
   return Number.isInteger(saved) && saved >= 1 && saved <= LAST_STEP ? saved : 1
+}
+
+/**
+ * The step-2 answers picked on first run but not saved to config yet, kept so a
+ * reload that resumes step 2 also brings back what was selected there. In
+ * sessionStorage: a reload keeps it, and no other tab can overwrite or remove
+ * this tab's answers. Holds only the fields the user changed, so the saved
+ * config still fills the others. Removed once the answers are saved and
+ * wherever the step is.
+ */
+const PROFILE_DRAFT_KEY = 'mc-onboarding-profile'
+
+interface ProfileDraft { role?: string; other?: string; tech?: string }
+
+function readProfileDraft(): ProfileDraft {
+  if (alreadyOnboarded()) return {}
+  try {
+    const saved = JSON.parse(safeGetSessionItem(PROFILE_DRAFT_KEY) ?? '{}') as Record<string, unknown> | null
+    const draft: ProfileDraft = {}
+    const role = ROLE_SLUGS.find(slug => slug === saved?.role)
+    const tech = TECH_SLUGS.find(slug => slug === saved?.tech)
+    if (role) draft.role = role
+    if (tech) draft.tech = tech
+    if (typeof saved?.other === 'string') draft.other = capRoleOther(saved.other)
+    return draft
+  } catch {
+    return {}
+  }
+}
+
+/** Forget where the first run was: its step and its unsaved answers. */
+function clearTourProgress(): void {
+  safeRemoveItem(TOUR_STEP_KEY)
+  safeRemoveSessionItem(TOUR_STEP_KEY)
+  safeRemoveSessionItem(PROFILE_DRAFT_KEY)
 }
 
 // Step-2 profile options. Values are the slugs accepted by the
@@ -297,34 +336,54 @@ export default function OnboardingFlow({
   // Armed after a dismissal-save fails; the next Skip/Escape discards
   // explicitly. Reset on reopen and on any successful save.
   const skipDiscardArmed = useRef(false)
-  // Guards the server-seed effect from clobbering in-flow choices, and lets
-  // persistProfile skip unchanged fields (no config churn / SEL noise).
-  const profileTouched = useRef(false)
-  const initialProfile = useRef<{ role: string; other: string; tech: string }>({
+  // The fields the user changed, before a reload or since: the server-seed
+  // effect leaves these alone and fills the others.
+  const editedProfile = useRef<ProfileDraft>({})
+  // The saved answers, so persistProfile can skip unchanged fields (no config
+  // churn / SEL noise). `other` is absent until config or a save supplies it:
+  // it is the one answer the user can empty, so "not known yet" must not read
+  // as "already empty".
+  const initialProfile = useRef<{ role: string; other?: string; tech: string }>({
     role: '',
-    other: '',
     tech: '',
   })
 
   const qc = useQueryClient()
   // Preselect previously saved answers (matters for `/onboarding` replays).
   // Shares the app-wide config query; on true first-run it resolves to ''.
-  const { data: cfgData } = useQuery<ProfileConfig>({
+  const { data: cfgData, dataUpdatedAt, isLoadingError } = useQuery<ProfileConfig>({
     queryKey: ['kirocrewConfig'],
     queryFn: () => api.kirocrewConfig(),
     enabled: open,
     staleTime: 60_000,
   })
   useEffect(() => {
-    if (!open || !cfgData || profileTouched.current) return
-    const r = cfgData.dashboard?.user_role ?? ''
-    const o = cfgData.dashboard?.user_role_other ?? ''
-    const t = cfgData.dashboard?.user_technical_level ?? ''
-    initialProfile.current = { role: r, other: o, tech: t }
-    setRole(r)
-    setRoleOther(o)
-    setTechLevel(t)
-  }, [open, cfgData])
+    if (!open || !cfgData) return
+    const edited = editedProfile.current
+    // The baseline follows every read, a changed field's too: Continue or Skip
+    // must compare the pick with what is saved now, not when it was made.
+    const saved = {
+      role: cfgData.dashboard?.user_role ?? '',
+      other: cfgData.dashboard?.user_role_other ?? '',
+      tech: cfgData.dashboard?.user_technical_level ?? '',
+    }
+    initialProfile.current = saved
+    if (edited.role === undefined) setRole(saved.role)
+    if (edited.other === undefined) setRoleOther(saved.other)
+    if (edited.tech === undefined) setTechLevel(saved.tech)
+    // dataUpdatedAt: a read equal to the last one keeps cfgData's identity.
+  }, [open, cfgData, dataUpdatedAt])
+
+  // Every step-2 edit goes through here, so none can miss the reload draft.
+  const editProfile = (change: ProfileDraft) => {
+    editedProfile.current = { ...editedProfile.current, ...change }
+    if (change.role !== undefined) setRole(change.role)
+    if (change.other !== undefined) setRoleOther(change.other)
+    if (change.tech !== undefined) setTechLevel(change.tech)
+    if (firstRunTour.current && !alreadyOnboarded()) {
+      safeSetSessionItem(PROFILE_DRAFT_KEY, JSON.stringify({ ...readProfileDraft(), ...change }))
+    }
+  }
 
   // Picking "Other" reveals an input the user must reach; focusing it turns the
   // reveal into a continuation of the same gesture instead of a second hunt for
@@ -355,7 +414,10 @@ export default function OnboardingFlow({
     // a retained value can never contradict the picked role, and toggling back
     // to "Other" restores what the user typed.
     const otherValue = clampRoleOther(roleOther)
-    if (otherValue !== cur.other) {
+    // Text emptied before the saved one was known equals the blank baseline:
+    // only the edit record tells that from a field nobody touched.
+    const emptiedUnseen = cur.other === undefined && editedProfile.current.other !== undefined
+    if (otherValue !== (cur.other ?? '') || emptiedUnseen) {
       jobs.push({
         key: 'other',
         value: otherValue,
@@ -372,6 +434,7 @@ export default function OnboardingFlow({
     if (jobs.length === 0) return true
     const results = await Promise.allSettled(jobs.map(j => j.p))
     let ok = true
+    const unsaved: ProfileDraft = {}
     profileSaveFailure.current = null
     results.forEach((r, i) => {
       if (r.status === 'fulfilled') {
@@ -379,8 +442,17 @@ export default function OnboardingFlow({
       } else {
         if (ok) profileSaveFailure.current = r.reason
         ok = false
+        unsaved[jobs[i].key] = jobs[i].value
       }
     })
+    // Only the failed fields are still unsaved: a saved one kept as an edit
+    // would hide a newer config value, now or after a reload.
+    editedProfile.current = unsaved
+    if (!ok && firstRunTour.current && !alreadyOnboarded()) {
+      safeSetSessionItem(PROFILE_DRAFT_KEY, JSON.stringify(unsaved))
+    }
+    // A first read still in flight predates the save: it must not fill the form.
+    await qc.cancelQueries({ queryKey: ['kirocrewConfig'] })
     qc.invalidateQueries({ queryKey: ['kirocrewConfig'] })
     return ok
   }, [role, roleOther, techLevel, qc])
@@ -392,12 +464,18 @@ export default function OnboardingFlow({
   // `open` independently and is unaffected, since it never touches `initialOpen`.
   useEffect(() => {
     if (initialOpen) {
-      profileTouched.current = false
       skipDiscardArmed.current = false
       initialFocusKeyRef.current = ''
       firstRunTour.current = true
       setProfileSaveError(false)
       setStep(resumedStep())
+      // Restored here, not in the config seed above: the answers come back even
+      // when the config read is slow or fails.
+      const draft = readProfileDraft()
+      editedProfile.current = draft
+      if (draft.role !== undefined) setRole(draft.role)
+      if (draft.other !== undefined) setRoleOther(draft.other)
+      if (draft.tech !== undefined) setTechLevel(draft.tech)
       setOpen(true)
     } else {
       setOpen(false)
@@ -408,18 +486,21 @@ export default function OnboardingFlow({
   // "Skip all", or the server saying so on this or another machine),
   // the first run is over: a saved step must not resume a later first run.
   useEffect(() => {
-    if (onboarded) safeRemoveItem(TOUR_STEP_KEY)
+    if (onboarded) clearTourProgress()
   }, [onboarded])
 
   // Remember the first-run step so a reload resumes it (see TOUR_STEP_KEY).
   useEffect(() => {
-    if (open && firstRunTour.current && !alreadyOnboarded()) safeSetItem(TOUR_STEP_KEY, String(step))
+    if (open && firstRunTour.current && !alreadyOnboarded()) {
+      safeSetItem(TOUR_STEP_KEY, String(step))
+      safeSetSessionItem(TOUR_STEP_KEY, String(step))
+    }
   }, [open, step])
 
   // Manual re-trigger via the `/onboarding` slash command.
   useEffect(() => {
     const handler = () => {
-      profileTouched.current = false
+      editedProfile.current = {}
       skipDiscardArmed.current = false
       initialFocusKeyRef.current = ''
       firstRunTour.current = false
@@ -451,11 +532,13 @@ export default function OnboardingFlow({
       if (!ok) {
         skipDiscardArmed.current = true
         setProfileSaveError(true)
+        // The notice is drawn on step 2 only: show it before a second press discards.
+        setStep(2)
         return
       }
     }
     setOpen(false)
-    safeRemoveItem(TOUR_STEP_KEY)
+    clearTourProgress()
     if (skipped && onSkipAll) onSkipAll()
     else onComplete()
   }, [persistProfile, onComplete, onSkipAll])
@@ -632,6 +715,9 @@ export default function OnboardingFlow({
         return
       }
       skipDiscardArmed.current = false
+      // Saved: config holds the answers now, and a kept draft would override a
+      // later change made in Settings.
+      safeRemoveSessionItem(PROFILE_DRAFT_KEY)
     }
     if (step < LAST_STEP) setStep(step + 1)
     else completeFlow()
@@ -732,14 +818,10 @@ export default function OnboardingFlow({
     // must not save an empty answer. Clearing an answer is done in
     // Settings > General.
     const pickRole = (v: string) => {
-      if (savingProfile) return
-      profileTouched.current = true
-      setRole(v)
+      if (!savingProfile) editProfile({ role: v })
     }
     const pickTech = (v: string) => {
-      if (savingProfile) return
-      profileTouched.current = true
-      setTechLevel(v)
+      if (!savingProfile) editProfile({ tech: v })
     }
     return (
       <OnboardingChapterShell
@@ -810,11 +892,10 @@ export default function OnboardingFlow({
             value={roleOther}
             disabled={savingProfile}
             onChange={e => {
-              profileTouched.current = true
               // Cap here rather than with `maxLength`: the HTML attribute counts
               // UTF-16 code units, so a paste ending in an astral character
               // truncates mid-surrogate-pair.
-              setRoleOther(capRoleOther(e.target.value))
+              editProfile({ other: capRoleOther(e.target.value) })
             }}
             // Enter in a single-field reveal should advance, not submit the
             // dialog's first button (claimEnter consumes the accepted key).
@@ -857,11 +938,14 @@ export default function OnboardingFlow({
 
         {/* No hand-off: the onboarding answers (techLevel and the other
             chapter picks) are unsaved wizard state — this notice exists
-            because the save of exactly those answers failed. */}
-        {profileSaveError && (
+            because saving exactly those answers, or reading the saved ones
+            they would be shown beside, failed. */}
+        {(profileSaveError || isLoadingError) && (
           <ErrorNotice
             className="mt-3 text-[12.5px]"
-            message={apiErrorCode(profileSaveFailure.current) === CONFIG_UNREADABLE_CODE
+            message={!profileSaveError
+              ? i18nT('pages.settings.chatPanel.failed_to_load_config')
+              : apiErrorCode(profileSaveFailure.current) === CONFIG_UNREADABLE_CODE
               ? configUnreadableAnswersMessage()
               : saveFailureText(
                 profileSaveFailure.current,

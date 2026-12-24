@@ -178,6 +178,7 @@ class TestRecycleIfIdle:
         # Set up a pid that passes the guard
         pid = 2**22 + 12345
         backend.process.pid = pid
+        backend.start_id = "ours"
 
         def fake_getpgid(p):
             if p == 0:
@@ -185,6 +186,7 @@ class TestRecycleIfIdle:
             return pid  # target process pgid
 
         with patch_on_this_thread("os.getpgid", side_effect=fake_getpgid), \
+             patch("kiro_crew.platform_compat.get_process_start_id", return_value="ours"), \
              patch_on_this_thread("os.killpg") as mock_killpg:
             result = await backend.recycle_if_idle()
 
@@ -228,6 +230,7 @@ class TestRecycleIfIdle:
         mock_kill.assert_not_called()
 
 
+@patch("kiro_crew.platform_compat.IS_WINDOWS", True)
 class TestKillPathIsPlatformCorrect:
     """The teardown paths must go through ``platform_compat``'s tree-kill
     helpers, and specifically the ``_async`` variants.
@@ -330,6 +333,7 @@ class TestKillPathIsPlatformCorrect:
         assert backend.is_alive is False
 
 
+@patch("kiro_crew.platform_compat.IS_WINDOWS", True)
 class TestTeardownUsesPortableSignalConstant:
     """``signal.SIGKILL`` does not exist on Windows, and these teardown paths
     evaluate their signal argument BEFORE the call -- so naming it that way

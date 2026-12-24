@@ -349,7 +349,7 @@ async def test_a_shutdown_past_its_deadline_is_logged_as_a_forced_exit(
         killed.set()
 
     cast(Any, backend.process).wait = _wait
-    monkeypatch.setattr(backend_mod.platform_compat, "kill_process_tree_async", _kill)
+    monkeypatch.setattr(backend_mod, "_kill_live_root_tree", _kill)
 
     await backend.shutdown(timeout=0)
 

@@ -17,6 +17,7 @@ raises on an error, a non-object result or EOF. The rest is liveness and teardow
 backend left alone, a signal neither kill delivered audited as failed), ``_cancel_background_tasks``
 clears both pumps, ``shutdown`` closes stdin and escalates to a tree kill and then a process kill,
 and on Windows drains the tree a root that already exited left behind, again after a failed pass,
+while on POSIX a real launcher's surviving process group gets the EOF and then the kill,
 and ``_heartbeat_once`` reads a reaped, idle or alive backend, pings under the reserved id only
 while a request is in flight and treats a failed ping write, or a closed stdin with nothing in
 flight, as a liveness failure. A topic of the
@@ -34,12 +35,15 @@ first-handshake deadline and ``prime_initialize``, the other siblings are
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import ctypes
 import logging
 import os
 import shutil
 import sys
 import threading
 import time
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any, Optional, cast
 from unittest.mock import AsyncMock, MagicMock, call
@@ -62,7 +66,7 @@ from kiro_crew.mcp_gateway.backend import (
     send_initialize,
     spawn_backend,
 )
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 # --- Cancellation / recycle / shutdown -------------------------------------
 
@@ -116,6 +120,7 @@ class TestRecycleIfIdle:
     # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- pre-existing class autouse fixture moved verbatim; no test of the class calls monkeypatch.undo()
     def _no_real_signals(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(backend_mod, "SecurityEventLog", MagicMock())
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
         monkeypatch.setattr(
             backend_mod.platform_compat, "kill_process_tree_async", AsyncMock(return_value=True)
         )
@@ -255,10 +260,81 @@ class TestBackgroundTasksAndShutdown:
         assert backend._stdout_task is None and backend._stderr_task is None
 
     @pytest.mark.asyncio
-    async def test_shutdown_of_exited_process_closes_nothing_and_records_its_exit(self) -> None:
+    @pytest.mark.parametrize("windows", [False, True])
+    @pytest.mark.parametrize("drop", ["shutdown", "recycle"])
+    async def test_an_exited_root_that_left_no_group_still_gets_the_eof_on_posix(
+        self, monkeypatch: pytest.MonkeyPatch, drop: str, windows: bool
+    ) -> None:
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", windows)
+        monkeypatch.setattr(backend_mod.platform_compat, "pgroup_exists", lambda _pgid: False)
+        backend = _make_backend(returncode=0)
+        await (backend.recycle_if_idle() if drop == "recycle" else backend.shutdown())
+        assert cast(Any, backend.stdin).close.called is not windows
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("rc", "recorded", "reads", "signalled"),
+        [
+            (None, "ours", ["ours", "ours"], True),
+            (None, "ours", ["ours", "stranger"], False),  # reused after the first check
+            (None, "ours", ["stranger"], False),
+            (None, None, [], False),
+            (0, "ours", [], False),  # left on the EOF while a descendant held its pipes
+        ],
+        ids=["live", "reused-between", "reused-before", "unknown", "exited"],
+    )
+    @pytest.mark.parametrize("drop", ["shutdown", "recycle"])
+    async def test_a_kill_reaches_only_the_root_the_start_id_names(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        drop: str,
+        rc: Optional[int],
+        recorded: Optional[str],
+        reads: list[str],
+        signalled: bool,
+    ) -> None:
+        compat, kill, pid_kill = backend_mod.platform_compat, MagicMock(), AsyncMock()
+        monkeypatch.setattr(backend_mod, "SecurityEventLog", MagicMock())
+        monkeypatch.setattr(compat, "pid_exists", lambda _pid: True)
+        monkeypatch.setattr(compat, "get_process_start_id", MagicMock(side_effect=reads))
+        monkeypatch.setattr(os, "getpgid", lambda pid: pid)
+        monkeypatch.setattr(compat, "kill_process_group", kill)
+        monkeypatch.setattr(compat, "kill_pid_async", pid_kill)
+        backend = _make_backend()
+        backend.start_id, process = recorded, cast(Any, backend.process)
+        if drop == "recycle":
+            process.returncode = rc
+            assert await backend.recycle_if_idle() is signalled
+            # A live backend the kill refused is never handed to the next stub.
+            assert backend.quarantined is (rc is None and not signalled)
+        else:
+            cast(Any, backend.stdin).close = lambda: setattr(process, "returncode", rc)
+            await backend.shutdown(timeout=0)
+        assert kill.call_args_list == [call(process.pid, compat.SIGKILL)] * signalled
+        pid_kill.assert_not_awaited()
+        process.kill.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("error", "outcome"), [(ProcessLookupError(), "killed"), (PermissionError(), "failed")]
+    )
+    async def test_a_failed_posix_group_kill_never_falls_back_to_the_pid(
+        self, monkeypatch: pytest.MonkeyPatch, error: OSError, outcome: str
+    ) -> None:
+        sel, pid_kill = MagicMock(), AsyncMock()
+        monkeypatch.setattr(backend_mod, "SecurityEventLog", sel)
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", False)
+        monkeypatch.setattr(backend_mod, "_kill_live_root_tree", AsyncMock(side_effect=error))
+        monkeypatch.setattr(backend_mod.platform_compat, "kill_pid_async", pid_kill)
+        assert await _make_backend().recycle_if_idle() is True
+        pid_kill.assert_not_awaited()
+        assert sel.return_value.log_api_access.call_args.kwargs["outcome"] == outcome
+
+    @pytest.mark.asyncio
+    async def test_shutdown_of_exited_process_records_its_exit(self) -> None:
         backend = _make_backend(returncode=0)
         await backend.shutdown()
-        cast(Any, backend.stdin).close.assert_not_called()
         # Nothing saw the process go before this, so the early return records
         # its own exit, never a shutdown reason.
         assert backend.dead_reason == "exit rc=0"
@@ -360,6 +436,7 @@ class TestBackgroundTasksAndShutdown:
     @pytest.mark.asyncio
     async def test_timeout_escalates_to_tree_kill(self, monkeypatch: pytest.MonkeyPatch) -> None:
         tree_kill = AsyncMock(return_value=True)
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
         monkeypatch.setattr(backend_mod.platform_compat, "kill_process_tree_async", tree_kill)
         backend = _make_backend()
         # timeout=0 makes the first wait_for fail synchronously.
@@ -372,6 +449,7 @@ class TestBackgroundTasksAndShutdown:
     async def test_tree_kill_failure_falls_back_to_process_kill(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
         monkeypatch.setattr(
             backend_mod.platform_compat,
             "kill_process_tree_async",
@@ -386,6 +464,7 @@ class TestBackgroundTasksAndShutdown:
     async def test_process_kill_of_vanished_pid_is_tolerated(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
         monkeypatch.setattr(
             backend_mod.platform_compat,
             "kill_process_tree_async",
@@ -395,6 +474,218 @@ class TestBackgroundTasksAndShutdown:
         cast(Any, backend.process).kill.side_effect = ProcessLookupError()
         await backend.shutdown(timeout=0)
         assert backend.dead_reason is not None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+@pytest.mark.xdist_group("mcp_gateway_exited_root_group")
+class TestExitedRootGroup:
+    """A root that exited while its process group runs on: the drop ends the group.
+
+    Each case ends the tree it starts, so none can be shared: each is a small ``sh``
+    launcher, never an interpreter, and the group keeps them on one worker. The scripts
+    use shell builtins alone and run with an empty PATH, so no host tool is asked for.
+    A survivor that ignores EOF is a subshell blocked on the FIFO ``hold``.
+    """
+
+    HELPER = "exec 3<>hold; (read _ <&3)"
+
+    @pytest.fixture
+    def audit(self, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+        sel = MagicMock()
+        monkeypatch.setattr(backend_mod, "SecurityEventLog", sel)
+        return cast(MagicMock, sel.return_value.log_api_access)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _adopting_orphans() -> Iterator[None]:
+        """On Linux, this process adopts the orphans of its subtree, so it can reap them."""
+        if sys.platform != "linux":  # init reaps them
+            yield
+            return
+        set_subreaper, get_subreaper = 36, 37  # PR_{SET,GET}_CHILD_SUBREAPER
+        libc = ctypes.CDLL(None, use_errno=True)
+        before = ctypes.c_int()
+        if libc.prctl(get_subreaper, ctypes.byref(before), 0, 0, 0) or libc.prctl(
+            set_subreaper, 1, 0, 0, 0
+        ):
+            raise OSError(ctypes.get_errno(), "prctl(PR_*_CHILD_SUBREAPER)")
+        try:
+            yield
+        finally:
+            libc.prctl(set_subreaper, before.value, 0, 0, 0)
+
+    @staticmethod
+    def _group_reaped(pgid: int) -> bool:
+        """Reap the exited children of this process in *pgid*; True once it has none there."""
+        try:
+            while os.waitpid(-pgid, os.WNOHANG)[0]:
+                pass
+        except ChildProcessError:
+            return True
+        return False
+
+    @classmethod
+    @contextlib.asynccontextmanager
+    async def _launched(cls, work_dir: Path, script: str) -> AsyncIterator[backend_mod.Backend]:
+        """A real backend whose root is ``sh`` running *script*.
+
+        On every path its group is ended, and the orphans the root left are reaped here,
+        so none stays a zombie under an init that reaps nothing.
+        """
+        os.mkfifo(work_dir / "hold")
+        hold = os.open(work_dir / "hold", os.O_RDWR)
+        try:
+            with cls._adopting_orphans():
+                env = {"PATH": str(work_dir / "no-tools")}
+                backend = await spawn_backend(
+                    _pool_key(), "/bin/sh", ["-c", script], env, str(work_dir)
+                )
+                try:
+                    yield backend
+                finally:
+                    os.write(hold, b"\n")  # lets a helper still blocked on it leave
+                    try:
+                        await backend.shutdown()
+                    finally:
+                        await async_wait_until(
+                            lambda: cls._group_reaped(backend.process.pid),
+                            describe=lambda: "an orphan of the exited root was not reaped",
+                        )
+        finally:
+            os.close(hold)
+
+    @staticmethod
+    def _group_runs(backend: backend_mod.Backend) -> bool:
+        # Running members only: a container whose init reaps nothing keeps zombies.
+        members = backend_mod.platform_compat.linux_pgroup_members(backend.process.pid)
+        if members is not None:
+            return bool(members)
+        return backend_mod.platform_compat.pgroup_exists(backend.process.pid)
+
+    async def _group_gone(self, backend: backend_mod.Backend) -> None:
+        await async_wait_until(
+            lambda: not self._group_runs(backend),
+            describe=lambda: "the exited root's group still runs",
+        )
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="members are vouched from /proc")
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("drop", ["shutdown", "recycle"])
+    async def test_a_survivor_that_ignores_eof_is_killed_and_audited(
+        self, tmp_path: Path, audit: MagicMock, drop: str
+    ) -> None:
+        async with self._launched(tmp_path, f"{self.HELPER} & exit 0") as backend:
+            await async_wait_until(lambda: backend.process.returncode is not None)
+            assert self._group_runs(backend)
+            if drop == "recycle":
+                assert await backend.recycle_if_idle() is True
+                assert backend.dead_reason is None
+            else:
+                await backend.shutdown(timeout=0)
+            assert backend.stdin.is_closing()
+            await self._group_gone(backend)
+            assert audit.call_args.kwargs["outcome"] == "killed"
+        assert backend.dead_reason == "exit rc=0"
+
+    @pytest.mark.asyncio
+    async def test_a_wrapped_server_that_reads_eof_leaves_without_a_kill(
+        self, tmp_path: Path, audit: MagicMock
+    ) -> None:
+        # fd 3 hands the server the launcher's stdin, which sh would swap for /dev/null.
+        script = "exec 3<&0; (while read -r _ <&3; do :; done) & exit 0"
+        async with self._launched(tmp_path, script) as backend:
+            await async_wait_until(lambda: backend.process.returncode is not None)
+            assert self._group_runs(backend)
+            await backend.shutdown(timeout=FALLBACK_TIMEOUT_SECS)
+            await self._group_gone(backend)
+            audit.assert_not_called()
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="members are vouched from /proc")
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("changed", ["group", "member"])
+    async def test_a_survivor_whose_identity_changed_before_the_signal_is_spared(
+        self, tmp_path: Path, audit: MagicMock, monkeypatch: pytest.MonkeyPatch, changed: str
+    ) -> None:
+        from kiro_crew.mcp_gateway import resolve_once
+
+        monkeypatch.setattr(resolve_once, "_GROUP_REAP_SECS", 0)
+        async with self._launched(tmp_path, f"{self.HELPER} & exit 0") as backend:
+            await async_wait_until(lambda: backend.process.returncode is not None)
+            if changed == "group":  # the number now names another spawn's group
+                backend.backend_generation_id = "another-spawn"
+            else:  # vouched for, then its pid was reissued before the signal
+                monkeypatch.setattr(
+                    backend_mod.platform_compat, "get_process_start_id", lambda _pid: "reissued"
+                )
+            assert await backend.recycle_if_idle() is False
+            assert self._group_runs(backend)
+            assert [c.kwargs["outcome"] for c in audit.call_args_list] == ["failed"]
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="members are vouched from /proc")
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("pipes", [">/dev/null 2>&1", ""], ids=["closed", "held"])
+    async def test_a_helper_left_by_a_root_that_exits_on_eof_is_killed(
+        self, tmp_path: Path, audit: MagicMock, pipes: str
+    ) -> None:
+        async with self._launched(tmp_path, f"{self.HELPER} {pipes} & read _") as backend:
+            await backend.shutdown(timeout=1.0)  # flake-ok: a grace the helper always outlasts
+            await self._group_gone(backend)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("drop", ["shutdown", "shutdown-exit-past-deadline", "recycle"])
+    @pytest.mark.parametrize(
+        ("pid_reused", "members", "killed", "left", "outcome"),
+        [
+            # A launcher reaped before the spawn read its start id is still ended.
+            (False, {7: 1}, {7: "1"}, {}, "killed"),
+            (True, {7: 1}, {}, {7: 1}, None),
+            (False, {}, {}, {}, None),
+            (False, {7: 1}, {}, {}, None),
+            (False, {7: 1}, {}, {7: 1}, "failed"),
+        ],
+        ids=["no-start-id", "pid-reused", "zombies-only", "emptied", "refused"],
+    )
+    async def test_only_the_roots_own_group_is_signalled_and_a_failure_is_audited(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        audit: MagicMock,
+        drop: str,
+        pid_reused: bool,
+        members: dict[int, int],
+        killed: dict[int, str],
+        left: dict[int, int],
+        outcome: Optional[str],
+    ) -> None:
+        from kiro_crew.mcp_gateway import resolve_once
+
+        compat = backend_mod.platform_compat
+        kill = MagicMock(return_value=({}, killed))
+        loop_thread = threading.get_ident()
+
+        def _members(_pgid: int) -> dict[int, int]:
+            assert threading.get_ident() != loop_thread, "/proc is walked on the event loop"
+            return left if kill.called else members
+
+        monkeypatch.setattr(compat, "pid_exists", lambda _pid: pid_reused)
+        monkeypatch.setattr(compat, "pgroup_exists", lambda _pgid: True)
+        monkeypatch.setattr(compat, "linux_pgroup_members", _members)
+        monkeypatch.setattr(resolve_once, "_kill_group_until_empty", kill)
+        backend = _make_backend(returncode=0)
+        assert backend.start_id is None
+        if drop == "recycle":
+            assert await backend.recycle_if_idle() is (outcome == "killed")
+        else:
+            if drop == "shutdown-exit-past-deadline":  # seen only by the last wait
+
+                async def _exit() -> None:
+                    cast(Any, backend.process).returncode = 0
+
+                cast(Any, backend.process).returncode = None
+                cast(Any, backend.process).wait = _exit
+            await backend.shutdown(timeout=0)
+        assert kill.called is (bool(members) and not pid_reused)
+        outcomes = [c.kwargs["outcome"] for c in audit.call_args_list]
+        assert outcomes == ([outcome] if outcome else [])
 
 
 # --- Heartbeat edges not covered by the wedge suite ------------------------

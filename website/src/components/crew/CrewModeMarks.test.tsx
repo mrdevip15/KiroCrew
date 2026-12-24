@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { ReactElement } from 'react'
-import { ConductorModeTitleMark, CrewGhostBadge, CrewModeComposerChip, CrewStatusDot, CrewWorkerStack } from './CrewModeMarks'
+import { ConductorModeTitleMark, CrewGhostBadge, CrewModeComposerChip, CrewStatusDot, CrewWorkerStack, WorkersElsewhereMark } from './CrewModeMarks'
 import { OPEN_DELAY_MS } from '../InstantTip'
 import { ContextMenuContent, ContextMenuItem, ContextMenuStableTrigger } from '../ui/context-menu'
 import { pressMouse } from '../../test/mousePress'
@@ -320,6 +320,13 @@ describe('CrewModeMarks', () => {
       fireEvent.contextMenu(mark)
       expect(screen.getByRole('menu')).toBeInTheDocument()
     })
+  })
+
+  it("the workers mark keeps Space and Enter from the row's keyboard drag, and lets Escape through", () => {
+    const keys: string[] = []
+    render(<div role="presentation" onKeyDown={e => { keys.push(e.key) }}><WorkersElsewhereMark text="+1 in Lead chat" label="Lead chat" /></div>)
+    for (const key of [' ', 'Enter', 'Escape']) fireEvent.keyDown(screen.getByTestId('folder-workers-mark'), { key })
+    expect(keys).toEqual(['Escape'])
   })
 
   it('marks conductor mode with a lightning bolt, not the ghost', () => {

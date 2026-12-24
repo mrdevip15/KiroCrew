@@ -52,7 +52,7 @@ vi.mock('framer-motion', async () => {
 
 vi.mock('../components/ProjectPicker', () => ({ default: () => null }))
 
-const chatConfig = vi.hoisted(() => ({ tagColumnsEnabled: false, hideEmptyFolderBody: false, countSubfolderContents: false }))
+const chatConfig = vi.hoisted(() => ({ tagColumnsEnabled: false, hideEmptyFolderBody: false, countSubfolderContents: false, hideEmptyFolders: false }))
 vi.mock('../pages/chat/ChatSettings', () => ({
   loadChatConfig: () => ({ ...chatConfig, confirmCloseSession: false }),
   saveChatConfig: vi.fn(),
@@ -104,10 +104,10 @@ const boardSlots: ChatSlot[] = [...slots, ...sessionsIn('parent', 1, []), ...ses
 const tags: ChatTag[] = [{ id: TAG, name: 'Working', color: '#1a1', order: 0, status: true }]
 const columns: TagColumn[] = [{ id: COL, name: 'Working', tag_ids: [TAG], mode: 'any', order: 0 }]
 
-function renderSidebar(folderData: ChatFolder[] = folders, slotData: ChatSlot[] = slots) {
+function renderSidebar(folderData: ChatFolder[] = folders, slotData: ChatSlot[] = slots, connected = false) {
   const store = createTestStore({
     dashboard: {
-      status: {}, connected: false, slots: slotData, approvalMode: 'normal',
+      status: {}, connected, slots: slotData, approvalMode: 'normal',
       channelTrusted: false, refreshTrigger: 0, unreadSlots: [], updateProgress: null,
       subagentRunning: {}, subagentDetails: {}, subagentText: {},
       sessionDefaultColor: null, sessionColorsMode: 'tint', sessionColorsPalette: 'horizon', sessionColorsIntensity: 'clear',
@@ -147,6 +147,7 @@ beforeEach(() => {
   localStorage.clear()
   chatConfig.tagColumnsEnabled = false
   chatConfig.countSubfolderContents = false
+  chatConfig.hideEmptyFolders = false
 })
 afterEach(() => vi.clearAllMocks())
 
@@ -172,5 +173,69 @@ describe('sidebar: folder counts with and without subfolders', () => {
     chatConfig.countSubfolderContents = on
     const { container } = renderSidebar(boardFolders, boardSlots)
     expect(boardCount(container, 'parent')).toBe(parent)
+  })
+})
+
+describe('sidebar: conductor workers filed in a folder', () => {
+  const chat = (key: string, folder_id: string, over: Partial<ChatSlot> = {}): ChatSlot =>
+    ({ key, title: key, messages: 1, running: false, folder_id, tags: [], ...over })
+  const root = chat('lead', 'parent', { title: 'Lead chat', crew_mode_root: true, tags: [TAG] })
+  const crew: ChatSlot[] = [
+    root,
+    chat('w1', 'parent', { crew_root: 'lead', pinned: true }),
+    chat('w2', 'a', { crew_root: 'lead' }),
+    // Its conductor is closed: it keeps its row, so it is counted and not marked.
+    chat('w3', 'b', { crew_root: 'closed' }),
+  ]
+  const mark = (row: Element | null) => row?.querySelector('[data-testid="folder-workers-mark"]') ?? null
+  const treeRow = (container: HTMLElement, id: string) => container.querySelector(`[data-folder-row="${id}"]`)
+
+  it.each([true, false])('says how many the list leaves out and which session has them (connected: %s)', connected => {
+    const { container } = renderSidebar(folders, crew, connected)
+    expect(treeCount(container, 'parent')).toBe('4')
+    const label = '1 more session in this folder is run by Lead chat. Open it from there.'
+    expect(mark(treeRow(container, 'parent'))?.textContent).toBe('+1 in Lead chat')
+    expect(mark(treeRow(container, 'parent'))).toHaveAttribute('aria-label', label)
+    expect(treeRow(container, 'parent')?.querySelector(`[title^="${label}"]`)).toHaveTextContent('Parent')
+    expect(treeCount(container, 'b')).toBe('1')
+    expect(mark(treeRow(container, 'b'))).toBeNull()
+  })
+
+  // `a` holds only a worker, so Hide Empty Folders leaves it out of the list.
+  it.each([false, true])('adds the subfolders\' workers when the count includes subfolders, naming a conductor once (hide empty: %s)', hideEmpty => {
+    chatConfig.countSubfolderContents = true
+    chatConfig.hideEmptyFolders = hideEmpty
+    const { container } = renderSidebar([{ ...folders[0], collapsed: false }, ...folders.slice(1)], crew)
+    expect(treeRow(container, 'a') === null).toBe(hideEmpty)
+    expect(mark(treeRow(container, 'parent'))?.textContent).toBe('+2 in Lead chat')
+    expect(mark(treeRow(container, 'parent'))).toHaveAttribute('aria-label', '2 more sessions in this folder are run by Lead chat. Open them from there.')
+  })
+
+  it('names no conductor the folder filter hides, and keeps the others', () => {
+    localStorage.setItem('mc-flat-hidden-folders', '["b"]')
+    const { container } = renderSidebar(folders, [
+      ...crew, chat('lead2', 'b', { title: 'Hidden lead', crew_mode_root: true }), chat('w4', 'parent', { crew_root: 'lead2' }), chat('w5', 'c', { crew_root: 'lead2' }),
+    ])
+    expect(mark(treeRow(container, 'parent'))?.getAttribute('aria-label')).toMatch(/^1 more .* by Lead chat\./)
+    expect(treeRow(container, 'c')).not.toBeNull()
+    expect(mark(treeRow(container, 'c'))).toBeNull()
+  })
+
+  it('shows no mark while a filter narrows the list', () => {
+    localStorage.setItem('mc-session-unread-hidden', '1')
+    const { container } = renderSidebar(folders, crew)
+    expect(treeCount(container, 'parent')).toBeDefined()
+    expect(mark(treeRow(container, 'parent'))).toBeNull()
+  })
+
+  it.each([
+    [[TAG], '+1 in Lead chat'],
+    [[], undefined],
+  ])('board column: a conductor tagged %j gives the mark %s', (rootTags, text) => {
+    chatConfig.tagColumnsEnabled = true
+    const { container } = renderSidebar(folders, [{ ...root, tags: rootTags }, ...crew.slice(1)])
+    const row = container.querySelector(`[data-board-folder-row="${COL}:parent"]`)
+    expect(row).not.toBeNull()
+    expect(mark(row)?.textContent).toBe(text)
   })
 })

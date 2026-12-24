@@ -126,7 +126,8 @@ function expectHoverAndKeyboardOnly(bar: HTMLElement) {
   expect(cls).toContain('group-hover:opacity-100')
   expect(cls).toContain('[@media(hover:none)]:opacity-100')
   expect(cls).toContain('group-focus-visible:opacity-100')
-  expect(cls).toContain('group-has-[:focus-visible]:opacity-100')
+  // Not for focus on the read-only workers mark, which the bar would cover.
+  expect(cls).toContain('group-has-[:focus-visible:not([data-read-only-bolt])]:opacity-100')
   expect(cls).toContain('has-[[data-state=open]]:opacity-100')
   expect(cls).not.toContain('focus-within')
 }

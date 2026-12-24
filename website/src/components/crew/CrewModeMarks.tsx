@@ -70,6 +70,8 @@ const ROW_GESTURE_GUARDS = {
   onTouchStart: stopRowGesture,
   onClick: stopRowGesture,
   onAuxClick: stopRowGesture,
+  // The keys a draggable row lifts on. Escape still bubbles, to close the tip.
+  onKeyDown: (e: React.KeyboardEvent) => { if (e.key === ' ' || e.key === 'Enter') e.stopPropagation() },
   // Radix's own test for a hold: any pointer that is not a mouse.
   onPointerDownCapture: (e: React.PointerEvent) => { if (e.pointerType !== 'mouse') e.preventDefault() },
   // A mouse right-click carries `pointerType: 'mouse'` or none at all.
@@ -100,9 +102,11 @@ const ROW_GESTURE_GUARDS = {
  *  `stopRowGestures` is for a mark inside a row that acts on presses (the
  *  Sessions row): it applies `ROW_GESTURE_GUARDS` at the bolt. Off, as in the
  *  composer, every press bubbles, so pressing the bolt closes an open attach
- *  menu or filtered dropdown like a press anywhere else outside it. */
-function ReadOnlyBoltMark({ label, testId, size, className, motionProps, placement, quietAncestorTitle = false, expandTouchTarget = true, stopRowGestures = false }: {
+ *  menu or filtered dropdown like a press anywhere else outside it. `text` is
+ *  drawn after the bolt; the label must say what it means. */
+function ReadOnlyBoltMark({ label, text, testId, size, className, motionProps, placement, quietAncestorTitle = false, expandTouchTarget = true, stopRowGestures = false }: {
   label: string
+  text?: string
   testId: string
   size: number
   className: string
@@ -129,6 +133,7 @@ function ReadOnlyBoltMark({ label, testId, size, className, motionProps, placeme
         className={`${expandTouchTarget ? 'mc-touch-hit ' : ''}shrink-0 cursor-default select-none focus-visible:outline-2 focus-visible:outline-accent ${className}`}
       >
         <Zap size={size} aria-hidden="true" className="shrink-0 conductor-mode-accent" />
+        {text && <span className="truncate">{text}</span>}
       </motion.button>
       <InstantTip tip={tip} tipId={tipId} className="w-max max-w-[20rem] break-words">{label}</InstantTip>
     </>
@@ -150,6 +155,24 @@ export function ConductorModeTitleMark() {
       className="inline-grid h-3 w-3 place-items-center p-0 bg-transparent border-none focus-visible:-outline-offset-2"
       placement="below"
       quietAncestorTitle
+      expandTouchTarget={false}
+      stopRowGestures
+    />
+  )
+}
+
+/** A folder row's "+N in <conductor>" pill: workers filed there that are on their conductor's
+ *  Board, not in the folder's list. The folder's name gives way to it up to 60% of the row;
+ *  a longer title is cut, and `label` has it whole. */
+export function WorkersElsewhereMark({ text, label }: { text: string; label: string }) {
+  return (
+    <ReadOnlyBoltMark
+      label={label}
+      text={text}
+      testId="folder-workers-mark"
+      size={10}
+      className="inline-flex max-w-[60%] items-center gap-0.5 rounded-full border-none bg-accent/10 px-1.5 py-0 text-[11px] text-text"
+      placement="below"
       expandTouchTarget={false}
       stopRowGestures
     />

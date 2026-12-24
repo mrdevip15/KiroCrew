@@ -31,6 +31,7 @@ import { detectFolderConductor } from './folderConductor'
 import { crewSignalsFrom, foldCodeChannelCrews } from './codeChannelCrew'
 import { CodeChannelCrewWorkers } from './CodeChannelCrewWorkers'
 import { sessionRowIdentity } from './rowIdentity'
+import { FolderWorkersMark, conductorsOfFolder, folderWorkersLabel } from './folderWorkers'
 import { DisclosureChevron, FOLDER_BODY_CLS, FOLDER_BODY_OPEN_PADDING, FOLDER_ROW_STICKY_Z, PinnedSessionDivider, createTabModeForClick, folderNameTitle } from './chrome'
 import type { LaneRows } from './laneRows'
 import type { SidebarScope } from './scope'
@@ -43,7 +44,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
   const { activeDrag, armHold, boardLaneActive, connected, gatewayConnecting, createChatInFolder, deleteFolderWithConfirm,
     disarmHold, dispatch, editName, editScope, editingId, filterHiddenFolders, folderCompare, folderModeCompare,
     folderConductorPin, countSubfolderContents, folderCreateError, folderDragWithheld, folderEditInputRef, folderCancelEscapeRef, folderNameMatchIds,
-    folderReorderable, folderSortMode, folderSubtrees, folders, foldersHoldingSessions, foldersWithActiveSubtree, heldLane,
+    folderReorderable, folderSortMode, folderSubtrees, folderWorkers, folders, foldersHoldingSessions, foldersWithActiveSubtree, heldLane,
     hiddenByContainer, hideEmptyFolderBody, hideEmptyFolders, ime, instantCloseId, isFolderFilteredOut, keepCrewWorkerShown,
     isFolderHidden, listNarrowed, moveFolderTo, onMenuCloseAutoFocus, onOpenSlotInNewTab, onSelectSlot,
     pinned, pinnedFolderAncestors, pinnedFolderSubtree, renameCommit, renderSessionRow, renderStaleSection, revealFlash, revealedContainers,
@@ -442,6 +443,10 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
     const count = countSubfolderContents
       ? countWithSubfolders(folder, drawableChildFolders, f => sidebarRows.folderTree.rowsIn(f.id).length)
       : childSlots.length + childFolders.length
+    // The workers filed here that the list leaves out. Not `drawableChildFolders`: a subfolder
+    // holding only such workers counts as empty and may be hidden, and they still have to be said.
+    const workerConductors = conductorsOfFolder(folder, folderWorkers, countSubfolderContents
+      ? f => folders.filter(cf => cf.parent_id === f.id && !isFolderFilteredOut(cf)) : undefined)
     const collapsed = !!folder.collapsed
     // One derivation, not two: `renderFolderBlock` decides the body from the nodes
     // it renders, and this row follows that decision. With the count now built
@@ -457,6 +462,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
     // A mate's folder is managed for the person: open and collapse, and a menu
     // that holds only the way to its Bot or, on an empty sub-folder, its delete.
     const mateManaged = isMateManaged(folder, folders)
+    const renameOffline = mateManaged ? undefined : offlineProps(connected, i18nT('utils.offline.rename_folders'), undefined, gatewayConnecting)
     const draggable = !!dragHandleProps && editingId !== folder.id && !mateManaged
     // Valid "Move folder to" destinations: everything outside this folder's
     // own subtree (cycle guard). One O(1) lookup, computed once per row.
@@ -631,7 +637,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
                *  nothing to mark — are untouched, and that difference is itself the
                *  cue: the marked row is the one that explains the result. */}
               {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
-              <span className="flex-1 text-[13px] font-medium text-text truncate text-left" title={folderNameTitle(folder, folderSortMode, !mateManaged)} {...(mateManaged ? {} : offlineProps(connected, i18nT('utils.offline.rename_folders'), undefined, gatewayConnecting))} onDoubleClick={e => { e.stopPropagation(); if (mateManaged) return; if (!connected) { setFolderOfflineNotice(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.rename_folders') })); return } setEditingId(folder.id); setEditScope('list'); setEditName(folder.name) }}>{highlightText(folderNameText(folder), slotFilter.trim(), false, -1)}</span>
+              <span className="flex-1 text-[13px] font-medium text-text truncate text-left" {...renameOffline} title={[folderWorkersLabel(workerConductors), renameOffline?.title ?? folderNameTitle(folder, folderSortMode, !mateManaged)].filter(Boolean).join('\n') || undefined} onDoubleClick={e => { e.stopPropagation(); if (mateManaged) return; if (!connected) { setFolderOfflineNotice(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.rename_folders') })); return } setEditingId(folder.id); setEditScope('list'); setEditName(folder.name) }}>{highlightText(folderNameText(folder), slotFilter.trim(), false, -1)}</span>
               {/* Channel-owned folder (created by per-channel session filing):
                *  show the channel's brand mark so the folder reads as "these are
                *  the Discord conversations" at a glance. Guarded the same way the
@@ -682,9 +688,10 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
           *  controls that row needs (create, and the ⋯ menu whose rename/delete
           *  is what an empty folder usually wants), and an empty folder holds no
           *  sessions, so it resolves no conductor and the third control below is
-          *  never emitted on it. */}
+          *  never emitted on it. Focus on the workers mark does not reveal the
+          *  cluster, which would cover the mark being read. */}
         {!(editingId === folder.id && editScope === 'list') && (
-        <div className={`transition-all flex items-center gap-0.5 rounded-md group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 has-[[data-state=open]]:opacity-100${emptyRow ? ' shrink-0 -my-1' : ' absolute top-1/2 -translate-y-1/2 right-1.5 p-1 bg-card border border-border shadow-sm opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:translate-y-0 [@media(hover:none)]:shrink-0 [@media(hover:none)]:-my-1 [@media(hover:none)]:p-0 [@media(hover:none)]:bg-transparent [@media(hover:none)]:border-transparent [@media(hover:none)]:shadow-none'}`}>
+        <div className={`transition-all flex items-center gap-0.5 rounded-md group-focus-visible:opacity-100 group-has-[:focus-visible:not([data-read-only-bolt])]:opacity-100 has-[[data-state=open]]:opacity-100${emptyRow ? ' shrink-0 -my-1' : ' absolute top-1/2 -translate-y-1/2 right-1.5 p-1 bg-card border border-border shadow-sm opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:translate-y-0 [@media(hover:none)]:shrink-0 [@media(hover:none)]:-my-1 [@media(hover:none)]:p-0 [@media(hover:none)]:bg-transparent [@media(hover:none)]:border-transparent [@media(hover:none)]:shadow-none'}`}>
           {/* ⋯ menu first, then the primary "new chat" action.  Sibling
            *  <button>s of the collapse toggle (valid ARIA — no nesting). */}
           <DropdownMenu>
@@ -809,7 +816,9 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
         )}
         {/* The count is the row's last item, so it lands in one column on every
           *  row: after the cluster where that sits inline (an empty row, a touch
-          *  screen) and on a Bot's row, whose cluster holds only the menu. */}
+          *  screen) and on a Bot's row, whose cluster holds only the menu. The
+          *  hovered cluster covers the workers mark, so the name's title says it too. */}
+        <FolderWorkersMark conductors={workerConductors} />
         <span className="text-[11px] text-muted tabular-nums shrink-0">{count}</span>
         {/* During a session drag, replace an expanded parent's normal presentation
           *  with one explicit destination and extend its hit area 8px into the

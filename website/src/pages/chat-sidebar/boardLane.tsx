@@ -29,6 +29,7 @@ import { COLUMN_DRAG_CLASSES, columnDropSide, draggedColumnId, endColumnDrag, ma
 import type { Slot } from './types'
 import { FOLDERS_SHELVED_LS_KEY } from './persistence'
 import { sessionRowIdentity } from './rowIdentity'
+import { FolderWorkersMark, conductorsOfFolder } from './folderWorkers'
 import { BOARD_FOLDER_BODY_CLS, FOLDER_BODY_OPEN_PADDING, PinnedSessionDivider, createTabModeForClick, folderNameTitle } from './chrome'
 import type { LaneRows } from './laneRows'
 import type { FolderBlocks } from './folderBlocks'
@@ -42,7 +43,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
     connected, gatewayConnecting, createChatInFolder, deleteColumnWithConfirm, derivedHintCol, dndSensors,
     dropSlotMutation, editName, editScope, editingId, flatView, folderCompare, countSubfolderContents, folderCreateError, folderSortMode,
     folderCreateMountAbsent, folderDragWithheld, folderEditInputRef, folderCancelEscapeRef, folderReorderable,
-    folderSubtrees, folders, handleSidebarDragCancel, handleSidebarDragEnd, handleSidebarDragStart, heldLane,
+    folderSubtrees, folderWorkers, folders, handleSidebarDragCancel, handleSidebarDragEnd, handleSidebarDragStart, heldLane,
     hiddenFolderCount, hideEmptyFolderBody, ime, isFolderFilteredOut, laneSlots, moveByDrag,
     nativeSessionDrag, onMenuCloseAutoFocus, onOpenSlotInNewTab, orderedColumns, popoverPos,
     renameCommit, renderFolderCreateError, renderFolderMenuItems, renderSessionRow, reorderColumnsMutation, reportDndActive,
@@ -105,6 +106,9 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
     const count = countSubfolderContents
       ? countWithSubfolders(folder, countedChildren, f => sidebarRows.folderTree.rowsIn(f.id).filter(inColumn).length)
       : childSlots.length + countedChildren(folder).length
+    // A left-out worker is said in the column that shows its conductor, not in every copy.
+    const workerConductors = conductorsOfFolder(folder, folderWorkers, countSubfolderContents
+      ? f => folders.filter(cf => cf.parent_id === f.id && !isFolderFilteredOut(cf)) : undefined).filter(inColumn)
     // Board-view folders become sortable only when a drag handle is supplied
     // (root folders wrapped in SortableColumnFolder). Subfolders render without
     // one, so a board subfolder is not directly draggable at all — neither
@@ -271,6 +275,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
           )}
           {/* Last, after the cluster that keeps its width while hidden, so the
             *  count sits in one column on every row, a Bot's row included. */}
+          <FolderWorkersMark conductors={workerConductors} />
           <span className="text-[10px] text-muted shrink-0">{count}</span>
         </div>
           </ContextMenuTrigger>

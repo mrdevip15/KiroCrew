@@ -799,8 +799,12 @@ async def _route_backend_message(
                 await self._deliver_to_stub(*listen_frame)
                 return
             targets = self._resource_update_targets(msg)
+            # A server's update text may be for one caller only (a reconnect
+            # replay); fanned out to several stubs by URI it cannot be attributed,
+            # so each gets the URI-only notification instead.
+            fanned = _without_update_text(msg) if len(targets) > 1 else msg
             for target_uuid in targets:
-                await self._deliver_to_stub(target_uuid, msg)
+                await self._deliver_to_stub(target_uuid, fanned)
             if not targets:
                 _params = msg.get("params")
                 _uri = _params.get("uri") if isinstance(_params, dict) else None
@@ -1136,3 +1140,15 @@ async def _fail_oversize_request(self: Backend, head: bytes, tail: bytes = b"") 
     )
     self._dead_reason = self._dead_reason or reason
     await self._broadcast_backend_gone(reason)
+
+
+def _without_update_text(msg: dict[str, Any]) -> dict[str, Any]:
+    """*msg* without the ``kirocrew/text`` and ``kirofiles/delta`` keys of its ``_meta``."""
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        return msg
+    meta = params.get("_meta")
+    if not isinstance(meta, dict) or not ({"kirocrew/text", "kirofiles/delta"} & meta.keys()):
+        return msg
+    kept = {k: v for k, v in meta.items() if k not in ("kirocrew/text", "kirofiles/delta")}
+    return {**msg, "params": {**params, "_meta": kept}}

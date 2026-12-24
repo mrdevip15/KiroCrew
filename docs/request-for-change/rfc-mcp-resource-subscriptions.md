@@ -487,6 +487,46 @@ Instruction: <the instruction the session wrote>
   its section to `docs/system-specs/common/injected-messages.md`. The webhook
   RFC's PR 1 then finds both in place and reuses them.
 
+**Server-written text.** A server whose `initialize` result declares
+`capabilities.experimental["kirofiles.comment-delta"]` (an object) sends, in each
+`notifications/resources/updated`, the finished message for what is new since its
+previous update under `params._meta["kirocrew/text"]`. The holder reads that text
+only from such a server (`resource_holder.DELTA_TEXT_CAPABILITY`, read again on
+every `initialize`); from any other server it is ignored and nothing changes. For
+such a server:
+
+- Each text reaches the wake layer with its update (`ResourceEvent.text`). An
+  update held while its subscribe is answered (the holder's pending URI, or the
+  service's unsaved subscribe) keeps every text, in order, and each is replayed
+  as its own update; a bare update held beside them is replayed too. Each hold
+  keeps at most 20 texts and 64,000 characters per URI (`hold_text`); past
+  either the rest are dropped and the URI gets a "may have changed". Bare
+  updates never count as a loss.
+- The reconnect gap is still reported, as for any server. Suppressing it needs
+  the gateway to attribute a server's replay to the one subscriber it belongs
+  to, which it cannot do yet.
+- An update the gateway fans out to more than one stub by URI loses its
+  `kirocrew/text` and `kirofiles/delta` meta (`backend_routing`): text meant for
+  one caller cannot be attributed, so each gets the URI-only update.
+- The wake is a `[Resource update]` frame instead of the envelope below: the
+  server label and subscription id, a line saying the text is the server's own
+  untrusted data with nothing to fetch, a `[Server text]` ... `[End of server
+  text]` block holding only the window's texts (redacted, every delimiter of the
+  frame and the envelope neutralized), then `Instruction: <the session's
+  instruction>` (`none` when it wrote none) and `[End of resource update]`. One
+  wake keeps at most 64,000 characters of text (`DELTA_MAX_CHARS`). A dropped
+  text, an update in the window without text, or any Crew-side loss the server
+  cannot replay (a liveness or budget pause, an unresolved slot, a delivery that
+  raised) adds one line asking the session to read the resource once.
+- It is delivered on the queued path like any resource wake: queued behind a
+  busy turn, or started as its own turn on an idle session. Its queue entry
+  carries `commands_off` (as every resource wake's now does), `outsideText`, so
+  its turn takes no chat mode, and `resourceDelta`. A URI-only update never
+  folds into a queued server-text wake, which says nothing needs fetching; a
+  text never folds into a queued wake; one that arrives while a wake is
+  delivered stays owed; each wake is charged against the daily budget. Steering
+  it into a running turn is left to the per-subscription steer path.
+
 **What replaces it.** When the webhook RFC's PR 2 lands, the holder writes
 events into its buffer (§4.5) and its `session` consumer delivers them. The
 `resource` origin, the `resource_wake` queue kind, the in-memory coalescer and

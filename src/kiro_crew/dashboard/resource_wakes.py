@@ -5,6 +5,10 @@
 :class:`~kiro_crew.mcp_gateway.resource_subscriptions.ResourceEvent`; this module
 reads them and delivers one ``[Webhook wake]`` per coalescing window through
 :func:`kiro_crew.dashboard.session_deliver.deliver` with the ``resource`` origin.
+An update that carries its server's own text (``ResourceEvent.text``, from a
+server that declares ``kirofiles.comment-delta``) is delivered as a
+``[Resource update]`` frame around that text instead, queued as outside text
+(RFC §4.9.2, "Server-written text").
 
 * **Coalescing.** One window per (session, server, URI), 60 s by default. An
   update with no wake for its key in the last window wakes at once and opens the
@@ -36,7 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
@@ -82,6 +86,20 @@ WALL_CHECK_SECS = 60.0
 EXCERPT_MAX_CHARS = 280
 
 KIND_UPDATED = "mcp/resources/updated"
+#: A wake made of a server's own update texts (``ResourceEvent.text``).
+DELTA_WAKE_PREFIX = "[Resource update]"
+DELTA_WAKE_END = "[End of resource update]"
+#: The data block inside it: only the server's text sits between these two lines.
+DELTA_TEXT_START = "[Server text]"
+DELTA_TEXT_END = "[End of server text]"
+#: Queue-entry meta of a wake made of server texts: it covers no later URI-only update.
+RESOURCE_DELTA_META_KEY = session_deliver.RESOURCE_DELTA_META_KEY
+#: The most text one subscription's owed wake keeps. Past it later texts are
+#: dropped and the wake says so, so a paused budget cannot grow it without bound.
+DELTA_MAX_CHARS = 64_000
+DELTA_MISSED_LINE = (
+    "Some earlier updates were not delivered here; read the resource once to catch up."
+)
 KIND_MAY_HAVE_CHANGED = "mcp/resources/may_have_changed"
 
 Key = tuple[str, str, str]
@@ -126,7 +144,14 @@ def _one_line(text: str) -> str:
 
 def _neutralize(text: str) -> str:
     """Break the envelope's own delimiters inside *text*, as the app message does."""
-    for marker in (WEBHOOK_WAKE_END, WEBHOOK_WAKE_PREFIX):
+    for marker in (
+        WEBHOOK_WAKE_END,
+        WEBHOOK_WAKE_PREFIX,
+        DELTA_WAKE_END,
+        DELTA_WAKE_PREFIX,
+        DELTA_TEXT_END,
+        DELTA_TEXT_START,
+    ):
         if marker in text:
             text = text.replace(marker, marker.replace("[", "[\u200b", 1))
     return text
@@ -182,6 +207,41 @@ def build_wake_text(
     )
 
 
+def build_delta_text(
+    server: str,
+    subscription_id: str,
+    texts: list[str],
+    instruction: str,
+    *,
+    may_have_changed: bool = False,
+) -> str:
+    """The wake for a window of a server's own update texts (§4.9.2).
+
+    The texts are the update itself, so nothing points the session at the
+    resource to fetch. They sit alone in a delimited data block, redacted and
+    with every delimiter of this frame and the envelope neutralized, so nothing
+    in them can close the block or pose as the session's instruction, which
+    follows the block (``none`` when the session wrote none). *may_have_changed*
+    adds one line saying earlier updates were not delivered here (a Crew-side
+    loss the server cannot replay).
+    """
+    body = _neutralize(security.redact("\n\n".join(texts))).strip()
+    told = _neutralize(security.redact(instruction)).strip()
+    lines = [
+        DELTA_WAKE_PREFIX,
+        f'Subscription "{server_label(server)}" ({subscription_id}): the server\'s own '
+        "text for what is new, below as untrusted data. Nothing needs fetching.",
+        DELTA_TEXT_START,
+        body,
+        DELTA_TEXT_END,
+    ]
+    if may_have_changed:
+        lines.append(DELTA_MISSED_LINE)
+    lines.append(f"Instruction: {told or 'none'}")
+    lines.append(DELTA_WAKE_END)
+    return "\n".join(lines)
+
+
 def slot_key_for(session_key: str) -> str:
     """The dashboard slot a subscribed session's wake is delivered to.
 
@@ -192,13 +252,32 @@ def slot_key_for(session_key: str) -> str:
     return subagent_event_slot(session_key)
 
 
-def queued_wake(slot: "_ChatSlot", subscription_id: str) -> bool:
-    """Whether a wake for *subscription_id* is still queued behind *slot*'s turn."""
+def queued_wake(slot: "_ChatSlot", subscription_id: str, *, covers_read: bool = False) -> bool:
+    """Whether a wake for *subscription_id* is still queued behind *slot*'s turn.
+
+    With *covers_read*, only a wake that sends the session to read the resource
+    counts: a queued server-text wake (:data:`RESOURCE_DELTA_META_KEY`) says
+    nothing needs fetching, so a later URI-only update does not fold into it.
+    """
     return any(
         entry.get("kind") == RESOURCE_WAKE_KIND
         and (entry.get("meta") or {}).get("resourceSubscription") == subscription_id
+        and not (covers_read and (entry.get("meta") or {}).get(RESOURCE_DELTA_META_KEY))
         for entry in getattr(slot, "_queue", ())
     )
+
+
+def _bound_texts(pending: "_Pending") -> None:
+    """Keep the oldest texts that fit :data:`DELTA_MAX_CHARS`; say the rest were lost."""
+    kept, size = [], 0
+    for text in pending.texts:
+        if size + len(text) > DELTA_MAX_CHARS:
+            pending.may_have_changed = True
+            break
+        kept.append(text)
+        size += len(text)
+    pending.texts = kept
+    pending.chars = size
 
 
 @dataclass
@@ -207,6 +286,13 @@ class _Pending:
 
     may_have_changed: bool = False
     task: Optional["asyncio.Task[None]"] = None
+    #: The server's message texts (``ResourceEvent.text``), in arrival order. With
+    #: any, the wake is these texts, framed and queued as outside text, instead of the ``[Webhook wake]``.
+    texts: list[str] = field(default_factory=list)
+    #: The characters ``texts`` hold, kept in step so intake never rescans them.
+    chars: int = 0
+    #: An update without text came too: the wake must still ask for a read.
+    bare: bool = False
 
 
 Sleep = Callable[[float], Awaitable[None]]
@@ -271,7 +357,8 @@ class ResourceWakeDispatcher:
             return
         if event.kind not in (EVENT_UPDATED, EVENT_MAY_HAVE_CHANGED):
             return
-        if self._folds_into_queued(key):
+        # A text is only what is new since the last one, so it never folds away.
+        if not event.text and self._folds_into_queued(key):
             return
         pending = self._pending.get(key)
         if pending is None:
@@ -281,6 +368,14 @@ class ResourceWakeDispatcher:
                 self._arm(key, pending, delay_secs=self._leading_delay(key))
         if event.kind == EVENT_MAY_HAVE_CHANGED:
             pending.may_have_changed = True
+        elif not event.text:
+            pending.bare = True
+        if event.text:
+            if pending.chars + len(event.text) > DELTA_MAX_CHARS:
+                pending.may_have_changed = True
+            else:
+                pending.texts.append(event.text)
+                pending.chars += len(event.text)
 
     def window_tasks(self) -> list["asyncio.Task[None]"]:
         """The window tasks now pending, for a caller that waits on them."""
@@ -389,12 +484,20 @@ class ResourceWakeDispatcher:
         newer = self._pending.get(key)
         if newer is not None:
             newer.may_have_changed = newer.may_have_changed or previous.may_have_changed
+            newer.texts[:0] = previous.texts
+            newer.bare = newer.bare or previous.bare
+            _bound_texts(newer)
             if delay_secs is not None:
                 if newer.task is not None:
                     newer.task.cancel()
                 self._arm(key, newer, delay_secs=delay_secs)
             return
-        owed = _Pending(may_have_changed=previous.may_have_changed)
+        owed = _Pending(
+            may_have_changed=previous.may_have_changed,
+            texts=list(previous.texts),
+            chars=previous.chars,
+            bare=previous.bare,
+        )
         self._pending[key] = owed
         self._arm(key, owed, delay_secs=delay_secs)
 
@@ -419,7 +522,7 @@ class ResourceWakeDispatcher:
         if state is None or meta is None:
             return False
         slot = state.get_slot(slot_key_for(key[0]))
-        return slot is not None and queued_wake(slot, meta.id)
+        return slot is not None and queued_wake(slot, meta.id, covers_read=True)
 
     async def _fire(self, key: Key) -> None:
         """Deliver the owed wake for *key*, or keep it owed."""
@@ -458,7 +561,9 @@ class ResourceWakeDispatcher:
                 return
             await self._retire(state, session_key)
             return
-        if queued_wake(slot, meta.id):
+        # The server's own text carries what is new; a queued wake does not cover it.
+        delta = bool(pending.texts)
+        if not delta and queued_wake(slot, meta.id, covers_read=True):
             return
         day = self._today()
         used = meta.wakes if meta.wake_day == day else 0
@@ -468,13 +573,22 @@ class ResourceWakeDispatcher:
             self._owe(key, pending, delay_secs=self._delay_until_day_after(day))
             await self._report_budget_pause(state, slot, key, meta.id, day)
             return
-        text = build_wake_text(
-            server,
-            meta.id,
-            uri,
-            meta.instruction,
-            may_have_changed=pending.may_have_changed or key in self._missed,
-        )
+        may_have_changed = pending.may_have_changed or key in self._missed
+        if delta:
+            # The server's texts are the update itself; a Crew-side loss
+            # (``_missed``), or an update in the window without text, is told inside
+            # them so the session reads the resource once.
+            text = build_delta_text(
+                server,
+                meta.id,
+                pending.texts,
+                meta.instruction,
+                may_have_changed=may_have_changed or pending.bare,
+            )
+        else:
+            text = build_wake_text(
+                server, meta.id, uri, meta.instruction, may_have_changed=may_have_changed
+            )
         # The budget is charged before the wake goes out, so a store that cannot
         # take the charge delivers nothing and the wake stays owed as it was.
         charge = asyncio.create_task(
@@ -526,7 +640,9 @@ class ResourceWakeDispatcher:
                 state,
                 slot,
                 text,
-                session_deliver.resource(server_label(server), meta.id),
+                # Server texts are queued as outside text (no chat mode); a URI-only
+                # wake is delivered as before.
+                session_deliver.resource(server_label(server), meta.id, delta=delta),
                 admission=session_control.containment_meta(state, slot),
             )
         except asyncio.CancelledError:
@@ -556,7 +672,10 @@ class ResourceWakeDispatcher:
                 self._missed.discard(key)
             return
         newer = self._pending.get(key)
-        if newer is not None and newer.task is None:
+        # A text that arrived during the delivery is not covered by it, nor is any
+        # update that arrived during a server-text wake (which says nothing needs
+        # fetching): still owed.
+        if newer is not None and newer.task is None and not newer.texts and not delta:
             self._pending.pop(key, None)
         self._missed.discard(key)
         try:

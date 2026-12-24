@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from pathlib import Path
 from typing import Any
@@ -165,3 +166,23 @@ async def test_a_folder_swapped_in_after_the_pin_does_not_take_the_stale_save(ho
         monkeypatch.setattr(steering, "safe_read_file_bytes_nolink", swap_then_read)
         await _put(tab, "user/nested/style.md", "# Stale\n", base)
     assert (home / _STEER / "moved" / "style.md").read_bytes() == b"# Agent\n"
+
+
+async def test_a_save_reads_the_steering_roots_off_the_event_loop(home, monkeypatch):
+    _seed(home / _STEER, "style.md")
+    on_loop, real = [], steering.steering_roots
+
+    def roots(*a: Any) -> Any:
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return real(*a)
+
+    async with _client() as tab:
+        base = await _base(tab, "user/style.md")
+        monkeypatch.setattr(steering, "steering_roots", roots)
+        assert (await _put(tab, "user/style.md", "# New\n", base))[0] == 200
+        assert (await _put(tab, "user/style.md", "# No base\n", ...))[0] == 200
+    assert on_loop and not any(on_loop)

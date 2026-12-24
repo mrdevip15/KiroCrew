@@ -1700,7 +1700,9 @@ async def api_steering_detail(request: web.Request) -> web.Response:
     target = await _offload(_resolve_blocking, key, project_dir, False)
     if target is None:
         return _not_found()
-    root = next((p for s, p in steering_roots(project_dir) if s == key.split("/", 1)[0]), None)
+    # steering_roots checks each root's path, which can wait on a slow mount.
+    roots = await _offload(steering_roots, project_dir)
+    root = next((p for s, p in roots if s == key.split("/", 1)[0]), None)
     if base_hash is not None and root is None:
         return _not_found()
     base = None if base_hash is None or root is None else (root, base_hash)

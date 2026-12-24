@@ -45,6 +45,8 @@ const FakeApiError = vi.hoisted(() => class FakeApiError extends Error {
   }
 })
 vi.mock('../api/client', () => ({ api: mockApi, ApiError: FakeApiError }))
+const phone = vi.hoisted(() => ({ on: false }))
+vi.mock('../hooks/useIsMobile', async orig => ({ ...(await orig<object>()), useIsMobile: () => phone.on }))
 vi.mock('../components/MarkdownRenderer', () => ({
   default: ({ content }: { content: string }) => <div data-testid="md">{content}</div>,
 }))
@@ -1454,6 +1456,26 @@ describe('SteeringTab: a stale save', () => {
     await waitFor(() => expect(mockApi.steeringFiles.mock.calls.length).toBeGreaterThan(listReads))
     expect(await screen.findByText(conflictCopy())).toBeInTheDocument()
     expect(editor()).toHaveValue('# Personal\nmine')
+  })
+
+  it('on a phone, Back from a kept draft whose file left the list still lists it, and its row reopens the draft', async () => {
+    phone.on = true
+    try {
+      mockApi.updateSteering.mockRejectedValueOnce(new FakeApiError(409, 'changed', JSON.stringify({ code: 'content_conflict' })))
+      renderTab()
+      fireEvent.click(await screen.findByRole('button', { name: 'Select personal.md' }))
+      await waitFor(() => expect(screen.getByTestId('md')).toBeInTheDocument(), namedCeiling('STEERING_DETAIL_READY', 5000))
+      mockApi.steeringFiles.mockResolvedValue({ ...FILES, files: FILES.files.filter(f => f.key !== 'user/personal.md') })
+      const listReads = mockApi.steeringFiles.mock.calls.length
+      await editAndSave('# Personal\nmine')
+      await waitFor(() => expect(mockApi.steeringFiles.mock.calls.length).toBeGreaterThan(listReads))
+      expect(await screen.findByText(conflictCopy())).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: i18nT('pages.overview.steeringTab.steering_files') }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Select personal.md' }))
+      expect(editor()).toHaveValue('# Personal\nmine')
+    } finally {
+      phone.on = false
+    }
   })
 
   it('sends the read\'s hash as the edit base, then the base a successful save answered', async () => {

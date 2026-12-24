@@ -636,6 +636,8 @@ export default function SteeringTab() {
   }, [files, filter])
 
   const selected = useMemo(() => files.find(f => f.key === selectedKey) ?? (editing && editRow?.key === selectedKey ? editRow : null), [files, selectedKey, editing, editRow])
+  // A kept draft whose file left the list keeps its row, so Back on a phone can return to it.
+  const listed = useMemo(() => (selected && !files.includes(selected) ? [...filtered, selected] : filtered), [files, filtered, selected])
 
   /** Linked entries are read-only: the backend never resolves their key for
    *  write, so offering Edit/Save or Delete would only manufacture a 404.
@@ -937,8 +939,8 @@ export default function SteeringTab() {
               the masked element, so on the pane it would also fade the border. */}
           {showList && <div className={`${isMobile ? 'w-full' : 'w-[240px]'} shrink-0 flex flex-col border border-border rounded-md`}>
             <div ref={attachList} className={`flex-1 min-h-0 overflow-y-auto p-2 ${listEdges.bottom ? MORE_BELOW_MASK : ''}`} role="group" aria-label={i18nT('pages.overview.steeringTab.steering_files')}>
-              {filtered.map(renderRow)}
-              {filtered.length === 0 && <div className="text-muted text-[12px] italic px-2 py-2">{i18nT('pages.overview.steeringTab.no_files_match_query', { query: filter })}</div>}
+              {listed.map(renderRow)}
+              {listed.length === 0 && <div className="text-muted text-[12px] italic px-2 py-2">{i18nT('pages.overview.steeringTab.no_files_match_query', { query: filter })}</div>}
             </div>
           </div>}
 

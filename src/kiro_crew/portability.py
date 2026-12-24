@@ -169,6 +169,7 @@ from kiro_crew.snapshot import (
     _merge_named_stores,
     _merge_notifications,
     _refuse_corrupt_source_databases,
+    _serialise_with_notification_writes,
     _settings_installed_by_replace,
     _settings_kept_by_replace,
     _settings_withheld_by_replace,
@@ -1249,8 +1250,12 @@ def apply_import_zip(
                     # capable platform raises OSError and aborts instead, because
                     # that is a bad or hostile source.
                     try:
-                        _merge_notifications(
-                            snap / "notifications.jsonl", mc / "notifications.jsonl"
+                        # On the notification worker: a bell-note append takes back a
+                        # failed write by truncating, which would cut rows merged in between.
+                        _serialise_with_notification_writes(
+                            lambda: _merge_notifications(
+                                snap / "notifications.jsonl", mc / "notifications.jsonl"
+                            )
                         )
                         summary["items"].append("notifications (merged)")
                     except NotificationCopyUnsupported as exc:

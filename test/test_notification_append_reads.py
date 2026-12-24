@@ -47,48 +47,24 @@ def _counting_reads():
     )
 
 
-class _HookedAppend:
-    """The append handle ``_persist_notification`` opens, with hooks around its write.
+def _hooked_appends(before_write=None, after_close=None):
+    """Patch the ``append_line`` ``notification_log`` resolves, with hooks around it.
 
-    ``before_write`` runs after ``fstat`` has read the size and before the row lands;
-    ``after_close`` runs between the close and the ``stat`` that follows it.
+    ``before_write`` runs after the size was read and before the row lands;
+    ``after_close`` runs between the append and the ``stat`` that follows it.
+    No other module of the family binds ``append_line``, so the patch reaches only
+    this owner.
     """
+    real = notification_log.append_line
 
-    def __init__(self, handle, before_write=None, after_close=None):
-        self._handle = handle
-        self._before_write = before_write
-        self._after_close = after_close
+    def hooked(*args, **kwargs):
+        if before_write is not None:
+            before_write()
+        real(*args, **kwargs)
+        if after_close is not None:
+            after_close()
 
-    def fileno(self):
-        return self._handle.fileno()
-
-    def write(self, text):
-        if self._before_write is not None:
-            self._before_write()
-        return self._handle.write(text)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc_info):
-        self._handle.close()
-        if self._after_close is not None:
-            self._after_close()
-        return False
-
-
-def _hooked_appends(**hooks):
-    """Patch the ``open`` ``notification_log`` resolves so its append handle is hooked.
-
-    ``open`` is a builtin no module of the family binds, so the patch reaches only this
-    owner; every read keeps the real ``open``.
-    """
-
-    def hooked_open(file, mode="r", *args, **kwargs):
-        handle = open(file, mode, *args, **kwargs)
-        return _HookedAppend(handle, **hooks) if "a" in mode else handle
-
-    return patch.object(notification_log, "open", hooked_open, create=True)
+    return patch.object(notification_log, "append_line", hooked)
 
 
 def test_appends_below_the_threshold_read_the_file_once(path):

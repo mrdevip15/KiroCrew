@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import append_line, atomic_write
 from kiro_crew.config.loader import config_dir
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.notifications.bus import normalize_note
@@ -288,12 +288,17 @@ def _persist_notification(note: dict[str, str]) -> bool:
     """
     global _seen_file
     path = _notifications_path()
-    row = json.dumps(note) + "\n"
+    row = json.dumps(note)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8", opener=owner_only_opener) as f:
-            before = os.fstat(f.fileno())
-            f.write(row)
+        try:
+            before: os.stat_result | None = os.stat(path)
+        except FileNotFoundError:
+            before = None  # the append creates it, so the count below is unknown
+        # append_line takes back a failed write and starts the row on a fresh line
+        # after a torn tail. The take-back needs one writer at a time, which the
+        # one-thread IO pool gives every persist and rewrite.
+        append_line(path, row, opener=owner_only_opener)
         # Taken once the handle is closed, so a filesystem that stamps the write time
         # at close does not make every next append look like another writer's change.
         try:
@@ -308,10 +313,11 @@ def _persist_notification(note: dict[str, str]) -> bool:
         seen = _seen_file
         if (
             seen is not None
+            and before is not None
             and seen.path == path
             and seen.signature == _stat_signature(before)
             and (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
-            and after.st_size - before.st_size == _written_size(row)
+            and after.st_size - before.st_size == _written_size(row + "\n")
             and seen.lines < _MAX_PERSISTED_NOTIFICATIONS * 2
         ):
             _seen_file = _SeenFile(path, _stat_signature(after), seen.lines + 1)

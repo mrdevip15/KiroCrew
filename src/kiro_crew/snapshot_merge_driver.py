@@ -271,7 +271,10 @@ def _do_merge(
                 # class: it raises OSError and aborts, because that is a bad or
                 # hostile source, not a platform that cannot do the work.
                 try:
-                    _merge_notifications(sn, dn)
+                    # On the notification worker, like the copy: a bell-note append
+                    # takes back a failed write by truncating, which would cut rows
+                    # this merge appended in between.
+                    _serialise_with_notification_writes(lambda: _merge_notifications(sn, dn))
                 except NotificationCopyUnsupported as exc:
                     print(f"  ⚠️  Notifications: SKIPPED -- {exc}")
                     notifications_ok = False

@@ -17,7 +17,7 @@ import json
 import time
 
 import pytest
-from crew_log_drain import assert_drained, settle
+from crew_log_drain import assert_drained, settle, warm_carry_folds
 from crew_log_retired_entries import RADAR_RECORDED, earlier_build_owning_retired_types
 from crew_log_type_helpers import minimal_data
 
@@ -53,6 +53,7 @@ def carrying(monkeypatch):
     emit.reset_caches()
     stp.reset_for_tests()
     monkeypatch.setattr(emit, "_submit_carry_fold", lambda job: job())
+    warm_carry_folds(monkeypatch)
     mapped: dict[str, str] = {}
     emit.set_session_key_probe(mapped.get)
     try:
@@ -79,7 +80,10 @@ def _entries(unit_id: str) -> list[dict]:
 
 def _newest_lifecycle(unit_id: str) -> dict:
     lifecycle = [e for e in _entries(unit_id) if e["type"] in ("session/opened", "session/closed")]
-    return lifecycle[-1]
+    newest = lifecycle[-1]
+    # ``carried_at`` is the seq of the successor's carry, which these cases do not compare.
+    data = {k: v for k, v in newest.get("data", {}).items() if k != "carried_at"}
+    return {**newest, "data": data}
 
 
 def _opened() -> dict:

@@ -15,6 +15,7 @@ declaration follows are in that module's docstring.
 from __future__ import annotations
 
 from kiro_crew.crew_log.entry_types_fields import (
+    JSON_ARRAY,
     JSON_BOOL,
     JSON_FLOAT,
     JSON_INT,
@@ -412,6 +413,15 @@ TYPES: tuple[EntryType, ...] = (
                 ),
             ),
             Field(
+                "carried_at",
+                JSON_INT,
+                note=(
+                    "Written with superseded only: the seq of the first session/carried "
+                    "entry of the successor's carry, so a later carry reads that group "
+                    "without looking for it. Absent on a close written before it existed."
+                ),
+            ),
+            Field(
                 "by",
                 JSON_STRING,
                 enum=("self",),
@@ -460,6 +470,18 @@ TYPES: tuple[EntryType, ...] = (
                 note=(
                     "The fold's state as JSON text. Text rather than an object, so the "
                     "key order the fold depends on survives the line's own encoding."
+                ),
+            ),
+            Field(
+                "blank",
+                JSON_ARRAY,
+                item_type=JSON_STRING,
+                note=(
+                    "The slot folds this carry left out because their state was still "
+                    "their empty start, on every entry of the carry. A later carry "
+                    "continues from this one: a fold it neither carries nor names here "
+                    "was added after it was written, and has no state to continue from. "
+                    "Absent on a carry written before the writer named them."
                 ),
             ),
         ),

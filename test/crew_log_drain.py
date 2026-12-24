@@ -162,3 +162,23 @@ def _stuck(what: str, elapsed: float, sizes: dict[str, int]) -> str:
         f"{emit.buffered_writes()} append(s) buffered, {emit.dropped_writes()} dropped; "
         f"session logs: {logs or 'none'})"
     )
+
+
+def warm_carry_folds(monkeypatch: Any) -> None:
+    """Have every carried fold of a slot warm when its carry folds, as a finished prime leaves them.
+
+    A carry continues from a warm cell or a savepoint and carries nothing for a fold that has
+    neither (``emit_session._prime_for_carry``), so a test that expects the carry of a slot nobody
+    has read yet stands in for the background prime that would have run first.
+    """
+    from kiro_crew.crew_log import emit_session, projection
+
+    real = emit_session._fold_held
+
+    def primed(session_id: str, slot: str, **kwargs: Any) -> Any:
+        for name, units in projection.carried_fold_units(slot, session_id).items():
+            if units and units[-1] == session_id:
+                projection.fold_slot_warm(name, units, slot=slot)
+        return real(session_id, slot, **kwargs)
+
+    monkeypatch.setattr(emit_session, "_fold_held", primed)

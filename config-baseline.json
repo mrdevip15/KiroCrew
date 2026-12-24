@@ -2631,6 +2631,7 @@
         "pool_ttl_secs": 1800,
         "eager_spawn": true,
         "archive_retention_days": 30,
+        "crew_log_writer_lanes": 0,
         "file_changes_keep_turns": 0,
         "kas_delete_delay_secs": 0,
         "search_scan_window": 2000,
@@ -2915,6 +2916,21 @@
       "enumValues": null,
       "defaultValue": 30,
       "nullable": true
+    },
+    {
+      "path": "session.crew_log_writer_lanes",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Crew Log Writer Lanes",
+      "help": "How many crew log units the gateway writes at once. Each lane is a thread that holds one unit at a time, and a slot's units share one lane, so a slow unit holds one lane, not all. 0, the default, scales with the machine: a quarter of its cpus, at least 4 and at most 32. Applies at the next gateway start.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0,
+      "requiresRestart": true
     },
     {
       "path": "session.file_changes_keep_turns",

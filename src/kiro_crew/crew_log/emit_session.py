@@ -991,13 +991,13 @@ def _queue_slot_carry(session_id: str, slot: str, predecessor: str) -> None:
 _CARRY_REFOLDS = 2
 
 
-def _start_carry_fold(session_id: str, slot: str, refold: int = 0) -> None:
+def _start_carry_fold(session_id: str, slot: str, refold: int = 0, primed: bool = False) -> None:
     """Hand the carry's fold to a background thread. Never folds on the writer.
 
     *refold* counts the folds this carry already threw away (:data:`_CARRY_REFOLDS`).
     """
     try:
-        _submit_carry_fold(functools.partial(_fold_carry, session_id, slot, refold))
+        _submit_carry_fold(functools.partial(_fold_carry, session_id, slot, refold, primed))
     except Exception as exc:
         # A pool shut down for exit: the slot's next new unit carries instead.
         _report("slot carry", exc, op="slot-carry")
@@ -1062,7 +1062,7 @@ def _unit_tail(unit_id: str) -> "tuple[Any, ...]":
     return _unit_log_identity(_KIND, unit_id)
 
 
-def _fold_carry(session_id: str, slot: str, refold: int = 0) -> None:
+def _fold_carry(session_id: str, slot: str, refold: int = 0, primed: bool = False) -> None:
     """Fold every carried fold of *slot* with *session_id* last. OFF the writer.
 
     The read covers every unit the slot ran under, which for a long-lived slot is most of
@@ -1100,6 +1100,13 @@ def _fold_carry(session_id: str, slot: str, refold: int = 0) -> None:
     A slot that already moved past *session_id* carries nothing from here
     (:func:`_still_slots_newest`).
 
+    The fold continues from each fold's warm cell or savepoint, else from the slot's previous
+    carry, reading only the entries above their watermark (``projection.carried_fold_states``).
+    A fold with none of them makes the carry stand down and is primed in the background
+    (:func:`_prime_for_carry`); the carry never reads every unit the slot ran under. A fold
+    whose state is its empty start is named in the ``blank`` field of every entry, so a later
+    carry can tell it from a fold a later build added.
+
     Every fact the fold rests on comes from ONE strict listing of the store, held from the
     newest check to the fold (``store.held_listing``): the slot's units, their order, each
     fold's unit list (computed once, and folded exactly as listed) and the tails. A store
@@ -1111,7 +1118,11 @@ def _fold_carry(session_id: str, slot: str, refold: int = 0) -> None:
 
         with store.held_listing():
             entered = True
-            folded = _fold_held(session_id, slot)
+            folded = (
+                _fold_held(session_id, slot, primed=True)
+                if primed
+                else _fold_held(session_id, slot)
+            )
     except Exception as exc:
         if entered:
             _report("slot carry", exc, op="slot-carry")
@@ -1128,21 +1139,30 @@ def _fold_carry(session_id: str, slot: str, refold: int = 0) -> None:
         return
     if folded is None:
         return
-    older, carried, tails, keep = folded
+    older, carried, tails, keep, settled, blank = folded
     from kiro_crew.crew_log.writer import WriteJob
 
     _hand_over(
         session_id,
         WriteJob.follow_on(
             functools.partial(
-                _write_carries, session_id, slot, older, carried, tails, refold, keep
+                _write_carries,
+                session_id,
+                slot,
+                older,
+                carried,
+                tails,
+                refold,
+                keep,
+                settled=settled,
+                blank=blank,
             ),
             "carrying a slot's fold state into its newest crew log",
         ),
     )
 
 
-def _fold_held(session_id: str, slot: str) -> "tuple[Any, ...] | None":
+def _fold_held(session_id: str, slot: str, *, primed: bool = False) -> "tuple[Any, ...] | None":
     """:func:`_fold_carry`'s fold, under its held listing: what to write, or None."""
     if not _still_slots_newest(session_id, slot):
         return None
@@ -1166,8 +1186,14 @@ def _fold_held(session_id: str, slot: str) -> "tuple[Any, ...] | None":
     # After the tails, so a record landing later moves one and is answered below.
     if older and _holds_tree_record(session_id, slot, older):
         return None
-    keep = _uncarried_holders(older)
-    states = projection.carried_fold_states(slot, session_id, tuple(lists), units=lists)
+    settled = _settled_units(older)
+    # A settled unit is never closed again, so whether it holds an uncarried entry decides nothing.
+    keep = _uncarried_holders(tuple(unit for unit in older if unit not in settled))
+    try:
+        states = projection.carried_fold_states(slot, session_id, tuple(lists), units=lists)
+    except projection.SlotFoldNotReady as exc:
+        _prime_for_carry(session_id, slot, exc.args[1], lists, primed)
+        return None
     if states is None:
         logger.debug(
             "session log %s: a fold of slot %s does not read its newest crew log "
@@ -1183,7 +1209,8 @@ def _fold_held(session_id: str, slot: str) -> "tuple[Any, ...] | None":
         for name, checkpoint in states.items()
         if checkpoint.state != blank[name].state or alone[name].state != blank[name].state
     }
-    return older, carried, tails, keep
+    quiet = {name: (states[name], blank[name].state) for name in states if name not in carried}
+    return older, carried, tails, keep, settled, quiet
 
 
 def _older_turn_runs(session_id: str, slot: str, older: "tuple[str, ...]") -> bool:
@@ -1316,6 +1343,80 @@ def _uncarried_holders(older: "tuple[str, ...]") -> "frozenset[str]":
     return frozenset(kept)
 
 
+def _settled_units(older: "tuple[str, ...]") -> "frozenset[str]":
+    """The units of *older* already closed ``superseded``, which a carry neither closes nor re-checks.
+
+    A unit ends on that close only after a later unit carried its slot and no session-map
+    key maps it, and a write to it is handed to the carrier (``late_writes.carrier_after``).
+    So it does not move again, and a close job for it would only find it closed. Without
+    this a slot that opens a unit every few minutes queues one such job per retained unit
+    on every carry, and the writer's four lanes spend their time on those instead of on
+    appends. A ``destroyed`` unit is not settled: nothing redirects a write to it. A unit
+    whose close cannot be read is not settled either: it costs the one more close.
+    """
+    from kiro_crew.crew_log.entry_types import SUPERSEDED_CLOSE_REASON
+    from kiro_crew.crew_log.schema import KIND_SESSION
+    from kiro_crew.crew_log.store import _newest_close, unit_dir_for
+
+    settled = set()
+    for unit in older:
+        directory = unit_dir_for(KIND_SESSION, unit)
+        closed = None if directory is None else _newest_close(directory)
+        if closed is not None and closed.data.get("reason") == SUPERSEDED_CLOSE_REASON:
+            settled.add(unit)
+    return frozenset(settled)
+
+
+def _prime_for_carry(
+    session_id: str,
+    slot: str,
+    names: "tuple[str, ...]",
+    lists: "dict[str, tuple[str, ...]]",
+    primed: bool,
+) -> None:
+    """Say why *slot* carries nothing yet, and prime the folds it lacked for one retry.
+
+    A carry continues from a warm cell, a savepoint or the slot's previous carry, and reads
+    the entries above their watermark; it never streams every unit a slot ran under. A fold
+    with none of them (no earlier carry in reach, or a fold a later build added) is primed
+    once, off this path and over the exact unit list the carry asked for, and the carry is
+    started again for the same unit (:func:`_prime_and_retry`). The retry that finds nothing
+    ready stands down, so a fold no cell can hold (its state past the cache ceiling) does
+    not loop; the slot's next new unit asks again.
+    """
+    logger.info(
+        "session log %s: not carrying slot %s yet -- %s have no warm cell, savepoint or "
+        "previous carry%s",
+        session_id,
+        slot,
+        ", ".join(names),
+        ", and priming them did not help" if primed else ", so they are primed for one retry",
+    )
+    if primed:
+        return
+    try:
+        _submit_carry_fold(
+            functools.partial(
+                _prime_and_retry, session_id, slot, {name: lists[name] for name in names}
+            )
+        )
+    except Exception as exc:
+        _report("slot carry", exc, op="slot-carry")
+
+
+def _prime_and_retry(session_id: str, slot: str, lists: "dict[str, tuple[str, ...]]") -> None:
+    """Fold *lists* once into warm cells, then start the carry for *session_id* again."""
+    from kiro_crew.crew_log import projection
+    from kiro_crew.crew_log.store import log_exception_text
+
+    for name, units in lists.items():
+        try:
+            projection.fold_slot_warm(name, units, slot=slot)
+        except Exception:
+            log_exception_text(logger, logging.DEBUG, "slot %s: could not prime %s", slot, name)
+    _start_carry_fold(session_id, slot, primed=True)
+
+
 def _write_carries(
     session_id: str,
     slot: str,
@@ -1325,6 +1426,8 @@ def _write_carries(
     refold: int = 0,
     keep: "frozenset[str]" = frozenset(),
     *,
+    settled: "frozenset[str]" = frozenset(),
+    blank: "dict[str, tuple[Checkpoint, dict[str, Any]]] | None" = None,
     requeued: bool = False,
 ) -> None:
     """Append *carried* into *session_id*, then queue each older unit's close. WRITER THREAD.
@@ -1354,6 +1457,10 @@ def _write_carries(
     units it read are headed with a raw caller key the slot is named from, which only the
     ledger reads, and a ledger write into one is decided on this lane too
     (``late_writes._joining_slot``): none lands in that gap, a later one goes to the carrier.
+
+    Units already closed ``superseded`` (*settled*, :func:`_settled_units`) are neither
+    checked for a moved tail nor handed a close job: a writer's lane spends this job's time
+    on the units a carry still has something to do for, not on every unit the slot retains.
 
     The slot is asked again here whether *session_id* is still its newest unit, because
     the fold ran off the writer and the slot may have opened a later unit meanwhile. The
@@ -1404,6 +1511,8 @@ def _write_carries(
                     tails,
                     refold,
                     keep,
+                    settled=settled,
+                    blank=blank,
                     requeued=True,
                 ),
                 "carrying a slot's fold state into its newest crew log",
@@ -1422,7 +1531,11 @@ def _write_carries(
                 return
             if _deleted_since_the_fold(slot, tails, listing):
                 return
-            moved = [unit for unit, tail in tails.items() if _tail_moved(unit, tail)]
+            moved = [
+                unit
+                for unit, tail in tails.items()
+                if unit not in settled and _tail_moved(unit, tail)
+            ]
     except Exception:
         from kiro_crew.crew_log.store import log_exception_text
 
@@ -1458,17 +1571,35 @@ def _write_carries(
         if log is None:
             return
         items: list[dict[str, Any]] = []
-        for name in sorted(carried):
-            grown = projection.advance(
-                carried[name],
-                log.iter_from(carried[name].last_seq + 1, known=projection.KNOWN_TYPES),
+        grown_all = {
+            name: projection.advance(
+                checkpoint,
+                log.iter_from(checkpoint.last_seq + 1, known=projection.KNOWN_TYPES),
                 slot=slot,
             )
+            for name, checkpoint in sorted(carried.items())
+        }
+        still_blank: list[str] = []
+        for name, (checkpoint, empty) in sorted((blank or {}).items()):
+            # An entry the unit gained since the fold read it may have moved a fold off its
+            # empty start: that fold is carried, not named blank.
+            grown = projection.advance(
+                checkpoint,
+                log.iter_from(checkpoint.last_seq + 1, known=projection.KNOWN_TYPES),
+                slot=slot,
+            )
+            if grown.state == empty:
+                still_blank.append(name)
+            else:
+                grown_all[name] = grown
+        for name in sorted(grown_all):
+            grown = grown_all[name]
             data = {
                 "fold": name,
                 "slot": slot,
                 "version": projection.fold_state_version(name),
                 "state": json.dumps(grown.state, ensure_ascii=False),
+                "blank": still_blank,
             }
             if not _entry_line_fits("session/carried", data, src=_SRC_GATEWAY):
                 logger.info(
@@ -1492,16 +1623,23 @@ def _write_carries(
     # (``late_writes.hand_to_carrier``), and publishes its order after this one.
     from kiro_crew.crew_log import late_writes
 
-    late_writes.note_carried(slot, session_id, carried)
+    late_writes.note_carried(slot, session_id, (*grown_all, *still_blank))
     if items:
-        _note_carried_order(slot, session_id, frozenset(carried))
+        _note_carried_order(slot, session_id, frozenset(grown_all))
     for unit_id in older:
-        if unit_id in keep:
+        if unit_id in keep or unit_id in settled:
             continue
         _hand_over(
             unit_id,
             WriteJob.follow_on(
-                functools.partial(_close_superseded, unit_id, slot, session_id, tails[unit_id]),
+                functools.partial(
+                    _close_superseded,
+                    unit_id,
+                    slot,
+                    session_id,
+                    tails[unit_id],
+                    int(entries[0].seq) if entries else 0,
+                ),
                 "closing a crew log its slot moved past",
             ),
         )
@@ -1554,7 +1692,9 @@ def _note_carried_order(slot: str, session_id: str, names: "frozenset[str]") -> 
         session_ledger.note_panel_unit_recorded(slot, session_id)
 
 
-def _close_superseded(unit_id: str, slot: str, successor: str, tail: "tuple[Any, ...]") -> None:
+def _close_superseded(
+    unit_id: str, slot: str, successor: str, tail: "tuple[Any, ...]", carried_at: int = 0
+) -> None:
     """Close *unit_id* as superseded by *successor*, unless something still holds it.
 
     WRITER THREAD, in *unit_id*'s own bucket, queued only once *successor* carries the
@@ -1596,7 +1736,9 @@ def _close_superseded(unit_id: str, slot: str, successor: str, tail: "tuple[Any,
     directory = unit_dir_for(_KIND, unit_id)
     if directory is None or closed_for_good(directory):
         return
-    data = {"reason": SUPERSEDED_CLOSE_REASON, "successor": successor}
+    data: dict[str, Any] = {"reason": SUPERSEDED_CLOSE_REASON, "successor": successor}
+    if carried_at > 0:
+        data["carried_at"] = carried_at
     try:
         log = _handle(unit_id)
         if log is None:

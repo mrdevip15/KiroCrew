@@ -83,6 +83,7 @@ from kiro_crew.config.sections import (
     coerce_role_models,
 )
 from kiro_crew.constants import SUBAGENT_TIMEOUT_MIN
+from kiro_crew.crew_log.writer_limits import LANES_CAP
 from kiro_crew.crewmate_worktree import coerce_branch_prefix
 from kiro_crew.session_start_sizing import AUTO as _SESSION_START_AUTO
 from kiro_crew.session_start_sizing import is_auto as _session_start_is_auto
@@ -1247,6 +1248,7 @@ def _build_session_config(session_data: dict) -> SessionConfig:
         ),
         eager_spawn=bool(section.get("eager_spawn")),
         archive_retention_days=_archive_retention_days(session_data),
+        crew_log_writer_lanes=section.read("crew_log_writer_lanes", _safe_int, 0, LANES_CAP),
         # Bounds via the module handle: this module's names are a frozen facade.
         file_changes_keep_turns=section.read(
             "file_changes_keep_turns",

@@ -1737,8 +1737,23 @@ read off it, and each refusing rather than guessing:
    fold for the tree the slot roots, and the `status` session fold a gone row reads over the slot)
    is read over the units its reader folds, in the reader's own order
    (`projection_readers._carried_units`: the slot fold's owner, or `tree_fold_units` for the
-   tree fold), from a warm cell or a savepoint where one exists, and the folds left cold are folded
-   together in one pass per distinct unit list (`projection_readers.carried_fold_states`). That
+   tree fold), from a warm cell or a savepoint, which reads only the entries above its watermark
+   (`projection_readers.carried_fold_states`). A fold with neither continues from the slot's previous
+   carry (`projection_readers._continue_from_carry`): the group of `session/carried` entries in the
+   nearest unit before the new one (looked for in at most `CARRY_BASE_PROBES` units), read from its
+   first entry (the seq its successor's `superseded` close records as `carried_at`), then each later unit
+   from its first record. A fold whose list is at most `CARRY_SHORT_LIST` units with no group in reach is
+   folded over that list. A fold the group does not carry starts
+   blank: the writer leaves a blank fold out and names it in the `blank` field of every entry. A group
+   that neither carries a fold nor names it blank (a fold a later build added, or a group written
+   before the `blank` field existed) gives no state to continue from, so it is primed once, as below.
+   With no group in reach, or no state for a fold, the carry writes nothing and closes nothing, logs
+   which folds lacked state, primes them once over the exact unit lists it asked for (off the writer, so
+   the carry itself never folds the slot's units from the first record) and starts the same carry again; a
+   retry that finds nothing ready stands down until the slot's next new unit. This is what lets a slot with more than the 512 units its
+   capped folds read carry: the capped list loses its oldest unit on each rollover, which no warm cell or
+   savepoint can follow. A unit already closed `superseded` is not closed again, and its
+   tail is not re-checked on the writer's lane (`emit_session._settled_units`). That
    order must END with the new unit, or nothing is carried: it is never moved there, since a reader
    would still fold the units in its own order and read twice whatever the move put before the
    carry. It is never the header clock's either: an owner with a recorded order places a unit the

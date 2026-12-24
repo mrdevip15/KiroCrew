@@ -23,6 +23,7 @@ from kiro_crew.config.sections_defaults import (
     DEFAULT_WATCHDOG_RSS_MAX_MB,
     SectionReader,
 )
+from kiro_crew.crew_log.writer_limits import LANES_CAP
 
 # Highest dock position a crew may hold. Far above any roster a person drags by
 # hand; it only bounds a hand-edited or hostile value.
@@ -299,6 +300,20 @@ class SessionConfig:
             "Issue Radar keeps each repository's shared skip memory and its crews' "
             "open work items.",
             nullable=True,
+        ),
+    )
+    crew_log_writer_lanes: int = field(
+        default=0,
+        metadata=_meta(
+            "Crew Log Writer Lanes",
+            "How many crew log units the gateway writes at once. Each lane is a "
+            "thread that holds one unit at a time, and a slot's units share one lane, "
+            "so a slow unit holds one lane, not all. 0, the default, scales with the "
+            "machine: a quarter of its cpus, at least 4 and at most 32. Applies at the "
+            "next gateway start.",
+            min=0,
+            max=LANES_CAP,
+            restart=True,
         ),
     )
     file_changes_keep_turns: int = field(

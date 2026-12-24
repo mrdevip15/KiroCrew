@@ -1606,13 +1606,14 @@ def test_a_carry_that_lands_mid_migration_takes_the_carried_document_to_its_unit
     closed ``superseded`` and the document would be marked consumed because that unit
     grew: the sweep then deletes the only copy of the carried state.
     """
-    from crew_log_drain import assert_drained
+    from crew_log_drain import assert_drained, warm_carry_folds
 
     from kiro_crew.crew_log import eager
     from kiro_crew.crew_log import session_tree_projection as stp
     from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
     monkeypatch.setattr(crew_log_emit, "_submit_carry_fold", lambda job: job())
+    warm_carry_folds(monkeypatch)
     crew_log_emit.set_session_key_probe(lambda session_id: None)
     stp.reset_for_tests()
     try:

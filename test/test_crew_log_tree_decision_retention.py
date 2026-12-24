@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 from crew_log_core_helpers import _split_into_segments
-from crew_log_drain import assert_drained, settle
+from crew_log_drain import assert_drained, settle, warm_carry_folds
 
 from kiro_crew import crew_log as lg
 from kiro_crew import session_ledger
@@ -43,6 +43,7 @@ def carrying(monkeypatch):
     emit.reset_caches()
     stp.reset_for_tests()
     monkeypatch.setattr(emit, "_submit_carry_fold", lambda job: job())
+    warm_carry_folds(monkeypatch)
     emit.set_session_key_probe(lambda session_id: None)
     try:
         yield

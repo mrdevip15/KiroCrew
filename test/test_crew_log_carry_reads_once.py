@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from crew_log_drain import assert_drained, settle
+from crew_log_drain import assert_drained, settle, warm_carry_folds
 
 from kiro_crew import crew_log as lg
 from kiro_crew import session_ledger
@@ -60,6 +60,7 @@ def carrying(monkeypatch):
     monkeypatch.setattr(store, "_monotonic_ns", lambda: 0)
     monkeypatch.setattr(emit, "_retry_delay", lambda _attempts: 0.0)
     monkeypatch.setattr(emit, "_submit_carry_fold", lambda job: job())
+    warm_carry_folds(monkeypatch)
     emit.set_session_key_probe(lambda session_id: None)
     try:
         yield
@@ -200,7 +201,11 @@ def test_a_carry_stands_down_while_the_store_cannot_prove_an_older_unit(carrying
 
 @pytest.mark.parametrize("case", ["stale-listing", "second-list", "no-log"])
 def test_a_carry_folds_every_fold_over_the_listing_it_tailed(carrying, case):
-    """Each fold is read over the units whose tails the carry took, all of them, once.
+    """Each fold continues over the units whose tails the carry took, listed once.
+
+    The carry reads no unit below its fold's watermark (``test_crew_log_carry_incremental``),
+    so "over the listing" is the listing the warm cell or savepoint is continued over, not a
+    walk of every unit.
 
     ``stale-listing``: the root's listing leaves ``u1`` out from the fold's first unit
     list on (a rebuild that missed it). ``second-list``: a fold's list computed again
@@ -225,7 +230,8 @@ def test_a_carry_folds_every_fold_over_the_listing_it_tailed(carrying, case):
         armed["on"] = True
         calls[name] = calls.get(name, 0) + 1
         units = real_units(slot, name, newest)
-        if case == "second-list" and calls[name] > 1:
+        # The first call is the stand-in prime's (``warm_carry_folds``), the second the carry's own.
+        if case == "second-list" and calls[name] > 2:
             return tuple(unit for unit in units if unit != "u1")
         return units
 

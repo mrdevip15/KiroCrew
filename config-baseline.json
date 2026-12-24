@@ -6701,7 +6701,8 @@
         "response_spill_threshold_bytes": 262144,
         "resource_subscriptions": {
           "enabled": false,
-          "max_pinned_backends": 16
+          "max_pinned_backends": 16,
+          "remote_enabled": false
         }
       }
     },
@@ -7204,7 +7205,8 @@
       "enumValues": null,
       "defaultValue": {
         "enabled": false,
-        "max_pinned_backends": 16
+        "max_pinned_backends": 16,
+        "remote_enabled": false
       }
     },
     {
@@ -7235,6 +7237,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 16
+    },
+    {
+      "path": "mcp_gateway.resource_subscriptions.remote_enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Remote Server Subscriptions",
+      "help": "Also let a session subscribe on a remote (url) MCP server it is signed in to, not only on servers the gateway runs. Kiro Crew then holds one connection per server and sign-in, and presents the sign-in the session's chats keep; it never renews it, so a subscription pauses when that sign-in expires unused. Needs Resource Subscriptions on. Takes effect after a restart; a subscribe made after turning it off is refused at once. Default False -- opt-in.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
     },
     {
       "path": "mcp",

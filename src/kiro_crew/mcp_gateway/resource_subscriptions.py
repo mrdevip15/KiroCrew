@@ -64,9 +64,11 @@ from kiro_crew.mcp_gateway.resource_holder import (
     ResourceHolder,
     describe_session,
 )
+from kiro_crew.mcp_gateway.resource_holder_http import RemoteEntry
 from kiro_crew.mcp_gateway.resource_subscription_store import (
     STORE_DIR_LEAF,
     STORE_LEAF,
+    TRANSPORT_HTTP,
     HolderRecord,
     ResourceSubscriptionStore,
     StoreUnreadable,
@@ -170,6 +172,11 @@ REFUSED_PINNED_BACKENDS = "pinned_backends"
 REFUSED_URI_TOO_LONG = "uri_too_long"
 REFUSED_GATEWAY_UNAVAILABLE = "gateway_unavailable"
 REFUSED_STORE_UNAVAILABLE = "store_unavailable"
+#: §4.11: a url entry the remote holder does not speak, the remote switch off,
+#: and a url entry with no stored sign-in.
+REFUSED_TRANSPORT_UNSUPPORTED = "transport_unsupported"
+REFUSED_REMOTE_DISABLED = "remote_disabled"
+REFUSED_NOT_SIGNED_IN = "not_signed_in"
 
 
 class SubscribeRefused(Exception):
@@ -178,6 +185,10 @@ class SubscribeRefused(Exception):
     def __init__(self, reason: str, code: str = REFUSED_GATEWAY_UNAVAILABLE) -> None:
         super().__init__(reason)
         self.code = code
+
+
+#: §4.11: a session's url entry for a server, ``None`` when that server is not one.
+RemoteEntryLookup = Callable[[str, str], Awaitable[Optional[RemoteEntry]]]
 
 
 def new_subscription_id() -> str:
@@ -192,13 +203,23 @@ class Settings(Protocol):
     max_pinned_backends: int
 
 
+def _remote_enabled(settings: Settings) -> bool:
+    """``remote_enabled`` (§4.11); a settings object without the key has it off."""
+    return getattr(settings, "remote_enabled", False) is True
+
+
 def pin_id(record: HolderRecord) -> str:
     """The backend a holder for *record* keeps resident (§4.6).
 
     Holders on one pool key share one backend, so they pin it once. A stub the
     daemon served privately -- no ``poolable``, or a hazard retreat -- means the
-    holder gets a backend of its own as well.
+    holder gets a backend of its own as well. Remote holders on one url share
+    one upstream session (§4.11.3), which counts once.
     """
+    if record.remote:
+        from kiro_crew.mcp_gateway.resource_holder_http import link_key, sign_in_key
+
+        return "remote:" + link_key(record.url, sign_in_key(record.url))
     if not record.private_backend and record.register.get("poolable") is True:
         try:
             return "pool:" + PoolKey.from_register(record.register).stable_hash()
@@ -214,7 +235,7 @@ def _unshared(record: HolderRecord) -> HolderRecord:
     and the daemon pools whatever register asks for it, so replaying it would
     share a backend the operator has since stopped sharing.
     """
-    if "poolable" not in record.register:
+    if record.remote or "poolable" not in record.register:
         return record
     unshared = _copy_record(record)
     unshared.register.pop("poolable", None)
@@ -231,6 +252,7 @@ def _copy_record(record: HolderRecord) -> HolderRecord:
     copied = HolderRecord.from_json(record.to_json())
     if copied is None:  # pragma: no cover - HolderRecord always serializes to its own schema
         raise ValueError("could not copy a resource subscription record")
+    copied.dormant_reason = record.dormant_reason
     return copied
 
 
@@ -308,8 +330,20 @@ class ResourceSubscriptionService:
         subscribe_budget_secs: float = SUBSCRIBE_BUDGET_SECS,
         subscribe_commit_reserve_secs: float = SUBSCRIBE_COMMIT_RESERVE_SECS,
         unsubscribe_budget_secs: float = UNSUBSCRIBE_BUDGET_SECS,
+        remote_entry: Optional[RemoteEntryLookup] = None,
+        remote_tokens: Optional[Callable[[str], Any]] = None,
+        remote_connector: Optional[Callable[[str], Awaitable[Any]]] = None,
+        remote_still_admitted: Optional[Callable[[HolderRecord], Awaitable[bool]]] = None,
     ) -> None:
         self._store = store
+        #: §4.11: whether a stored remote record's session still has its entry,
+        #: asked before a restore dials out. Absent: no remote record restores.
+        self._remote_still_admitted = remote_still_admitted
+        #: §4.11: a session's url entry for a server (``None`` when it has none),
+        #: the sign-in reader for a url, and the vetted connector for a url.
+        self._remote_entry = remote_entry
+        self._remote_tokens = remote_tokens
+        self._remote_connector = remote_connector
         self._socket_path = socket_path
         self._sink = sink
         self._settings = settings
@@ -402,9 +436,18 @@ class ResourceSubscriptionService:
             shared = self._backends_shared()
             admitted: set[str] = set()
             prepared: list[HolderRecord] = []
+            # A stored remote subscription resumes only while the switch is on and
+            # its session still has the entry (§4.11): otherwise it is kept, takes
+            # no pin, and nothing dials out until the session subscribes again.
+            dormant = await self._dormant_remote_keys(records, settings)
             for loaded in records:
                 record = loaded if shared else _unshared(loaded)
-                if settings.enabled and not record.paused_reason and record.uris:
+                if (
+                    settings.enabled
+                    and not record.paused_reason
+                    and record.uris
+                    and record.key not in dormant
+                ):
                     record_pin = pin_id(record)
                     if record_pin in admitted or len(admitted) < settings.max_pinned_backends:
                         admitted.add(record_pin)
@@ -432,11 +475,13 @@ class ResourceSubscriptionService:
                             record = paused
                 prepared.append(record)
             for record in prepared:
+                record.dormant_reason = dormant.get(record.key, "")
                 self._records[record.key] = record
                 if (
                     settings.enabled
                     and not record.paused_reason
                     and record.uris
+                    and record.key not in dormant
                     and pin_id(record) in admitted
                 ):
                     self._start_holder(record, uris=record.uris, resumed=True)
@@ -672,6 +717,20 @@ class ResourceSubscriptionService:
                     REFUSED_SESSION_LIMIT,
                 )
             holder = self._holders.get(key)
+            current = self._records.get(key)
+            if current is not None and current.remote and holder is not None:
+                # A live remote holder takes a new URI only while the switch is on
+                # and the session still has the same entry (§4.11.4).
+                bound = budget.allowance("the remote entry recheck", reserve=self._commit_reserve)
+                try:
+                    await asyncio.wait_for(
+                        self._recheck_remote(session_key, server, current), bound
+                    )
+                except asyncio.TimeoutError as exc:
+                    raise SubscribeRefused(
+                        "the session's MCP entry could not be read in time",
+                        REFUSED_GATEWAY_UNAVAILABLE,
+                    ) from exc
             # The unpersisted record this call installs for a holder it starts;
             # put back only while it is still the current one.
             installed: Optional[HolderRecord] = None
@@ -700,15 +759,22 @@ class ResourceSubscriptionService:
                     # landed during describe replaced the record, and carrying
                     # an earlier copy would undo it.
                     existing = self._records.get(key)
-                    carried = list(existing.uris) + list(existing.paused_uris) if existing else []
+                    carry = existing
+                    if carry is not None and (
+                        carry.transport != record.transport or carry.url != record.url
+                    ):
+                        # The server name now names another endpoint (§4.11):
+                        # URIs subscribed on the old one are not carried to it.
+                        carry = None
+                    carried = list(carry.uris) + list(carry.paused_uris) if carry else []
                     # The new record is current while its holder connects, so what
                     # the holder reports lands on it; a failed start puts back the
                     # record it replaced, which still names every carried URI.
                     record.uris = list(carried)
-                    if existing is not None:
-                        record.paused_reason = existing.paused_reason
-                        record.paused_uris = dict(existing.paused_uris)
-                        record.subscriptions = dict(existing.subscriptions)
+                    if carry is not None:
+                        record.paused_reason = carry.paused_reason
+                        record.paused_uris = dict(carry.paused_uris)
+                        record.subscriptions = dict(carry.subscriptions)
                     self._records[key] = record
                 installed = record
                 resume_held = self._hold_events_until_resumed(key, existing)
@@ -1249,6 +1315,9 @@ class ResourceSubscriptionService:
             )
 
     async def _describe(self, session_key: str, server: str) -> HolderRecord:
+        remote = await self._describe_remote(session_key, server)
+        if remote is not None:
+            return remote
         path = self._socket_path()
         if path is None:
             raise SubscribeRefused("the MCP gateway is not running", REFUSED_GATEWAY_UNAVAILABLE)
@@ -1284,6 +1353,93 @@ class ResourceSubscriptionService:
             private_backend=reply.get("private_backend") is True,
         )
 
+    async def _recheck_remote(self, session_key: str, server: str, current: HolderRecord) -> None:
+        """Refuse a URI on a live remote holder whose session lacks the entry now."""
+        if not _remote_enabled(self._settings()):
+            raise SubscribeRefused(
+                f"{server!r} is a remote MCP server, and subscriptions on remote servers "
+                "are off (mcp_gateway.resource_subscriptions.remote_enabled)",
+                REFUSED_REMOTE_DISABLED,
+            )
+        entry = (
+            None if self._remote_entry is None else await self._remote_entry(session_key, server)
+        )
+        if entry is None or entry.unsupported or entry.url != current.url:
+            raise SubscribeRefused(
+                f"this session no longer has the remote server {server!r} it subscribed on",
+                REFUSED_SERVER_NOT_ATTACHED,
+            )
+
+    async def _dormant_remote_keys(
+        self, records: list[HolderRecord], settings: Settings
+    ) -> dict[tuple[str, str], str]:
+        """The stored remote records a restore leaves unstarted (§4.11), with why."""
+        dormant: dict[tuple[str, str], str] = {}
+        for record in records:
+            if not record.remote:
+                continue
+            check = self._remote_still_admitted
+            if not _remote_enabled(settings) or check is None:
+                dormant[record.key] = (
+                    "subscriptions on remote servers are off "
+                    "(mcp_gateway.resource_subscriptions.remote_enabled)"
+                )
+                continue
+            try:
+                admitted = await check(record)
+            except Exception:  # noqa: BLE001 - an entry that cannot be read is not admitted
+                admitted = False
+            if not admitted:
+                dormant[record.key] = (
+                    f"this session does not have the remote server {record.server!r} at that "
+                    "url now; subscribe again to resume"
+                )
+        return dormant
+
+    async def _describe_remote(self, session_key: str, server: str) -> Optional[HolderRecord]:
+        """The record for a remote server (§4.11.4), ``None`` when *server* is not a url entry."""
+        if self._remote_entry is None:
+            return None
+        entry = await self._remote_entry(session_key, server)
+        if entry is None:
+            return None
+        if not _remote_enabled(self._settings()):
+            raise SubscribeRefused(
+                f"{server!r} is a remote MCP server, and subscriptions on remote servers are off "
+                "(mcp_gateway.resource_subscriptions.remote_enabled)",
+                REFUSED_REMOTE_DISABLED,
+            )
+        if entry.unsupported:
+            raise SubscribeRefused(
+                f"{server!r} cannot be subscribed: {entry.unsupported}",
+                REFUSED_TRANSPORT_UNSUPPORTED,
+            )
+        if self._remote_connector is not None:
+            try:
+                await self._remote_connector(entry.url)
+            except Exception as exc:  # noqa: BLE001 - UnfurlRejected or a lookup failure
+                raise SubscribeRefused(
+                    f"{server!r} cannot be subscribed: its url did not pass the address check "
+                    f"({type(exc).__name__})",
+                    REFUSED_TRANSPORT_UNSUPPORTED,
+                ) from exc
+        if self._remote_tokens is None or await self._remote_tokens(entry.url)() is None:
+            raise SubscribeRefused(
+                f"{server!r} has no stored sign-in; sign in to it in a chat first",
+                REFUSED_NOT_SIGNED_IN,
+            )
+        return HolderRecord(
+            session_key=session_key,
+            channel_id="",
+            server=server,
+            register={},
+            initialize={},
+            transport=TRANSPORT_HTTP,
+            url=entry.url,
+            agent=entry.agent,
+            work_dir=entry.work_dir,
+        )
+
     def _start_holder(
         self,
         record: HolderRecord,
@@ -1293,6 +1449,14 @@ class ResourceSubscriptionService:
         awaiting_subscribe: bool = False,
     ) -> ResourceHolder:
         listener = _Listener(self, record.key)
+        if record.remote:
+            return self._start_remote_holder(
+                record,
+                listener,
+                uris=uris,
+                resumed=resumed,
+                awaiting_subscribe=awaiting_subscribe,
+            )
         holder = ResourceHolder(
             HolderSpec(
                 session_key=record.session_key,
@@ -1314,6 +1478,41 @@ class ResourceSubscriptionService:
         self._holders[record.key] = holder
         holder.start()
         return holder
+
+    def _start_remote_holder(
+        self,
+        record: HolderRecord,
+        listener: "_Listener",
+        *,
+        uris: Iterable[str],
+        resumed: bool,
+        awaiting_subscribe: bool,
+    ) -> ResourceHolder:
+        from kiro_crew.mcp_gateway.resource_holder_http import (
+            RemoteResourceHolder,
+            RemoteTarget,
+            sign_in_key,
+            vault_token_reader,
+            vetted_connector,
+        )
+
+        tokens = (self._remote_tokens or vault_token_reader)(record.url)
+        holder = RemoteResourceHolder(
+            RemoteTarget(session_key=record.session_key, server=record.server, url=record.url),
+            listener,
+            sign_in=sign_in_key(record.url),
+            tokens=tokens,
+            connector=self._remote_connector or vetted_connector,
+            uris=tuple(uris),
+            resumed=resumed,
+            awaiting_subscribe=awaiting_subscribe,
+            ping_interval_secs=self._ping_interval,
+            reconnect_delay_secs=self._reconnect_delay,
+        )
+        listener.holder = holder  # type: ignore[assignment]
+        self._holders[record.key] = holder  # type: ignore[assignment]
+        holder.start()
+        return holder  # type: ignore[return-value]
 
     async def _drop_holder(self, key: tuple[str, str], holder: ResourceHolder) -> None:
         if self._holders.get(key) is holder:

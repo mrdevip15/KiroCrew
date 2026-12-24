@@ -744,6 +744,16 @@ def _mark_mcp_broker_ready(
                     f"resource subscription restore for {session_key}",
                 )
 
+            async def _remote_entry(session_key: str, server: str) -> Any:
+                from kiro_crew.mcp_gateway.resource_holder_http import entry_for_provider
+
+                state = self.dashboard_state
+                sessions = getattr(state, "sessions", None)
+                provider = sessions.get_provider(session_key) if sessions is not None else None
+                if provider is None:
+                    return None
+                return await asyncio.to_thread(entry_for_provider, provider, server, session_key)
+
             try:
                 await start_active_service(
                     lambda: manager.socket_path,
@@ -752,6 +762,7 @@ def _mark_mcp_broker_ready(
                     session_is_closed=_session_is_closed,
                     backends_shared=lambda: (live.snapshot() or self._cfg).mcp_gateway.enabled,
                     backend_spawn_wait_secs=cfg_gw.spawn_queue_wait_secs,
+                    remote_entry=_remote_entry,
                 )
                 # Held until the broker stops this task.
                 await asyncio.Event().wait()

@@ -34,6 +34,8 @@ STORE_LEAF = "subscriptions.json"
 #: Largest serialized Register or initialize container retained in one record.
 RETAINED_CONTAINER_MAX_BYTES = 256 * 1024
 _VERSION = 1
+#: :attr:`HolderRecord.transport` of a remote Streamable HTTP server (§4.11).
+TRANSPORT_HTTP = "http"
 
 
 def serialized_container_size(value: dict[str, Any]) -> int:
@@ -120,18 +122,41 @@ class HolderRecord:
     paused_uris: dict[str, str] = field(default_factory=dict)
     #: Per subscribed URI: its id, instruction and wake budget.
     subscriptions: dict[str, SubscriptionMeta] = field(default_factory=dict)
+    #: ``"http"`` for a remote Streamable HTTP server (§4.11), empty for a stdio
+    #: one. A remote record has no ``register`` or ``initialize`` on disk, so an
+    #: older build skips it as malformed rather than register it as a stub.
+    transport: str = ""
+    #: The remote server's url; empty for a stdio record.
+    url: str = ""
+    #: For a remote record, the agent and work directory its entry was resolved
+    #: for: a restore checks the session still has that entry before dialing.
+    agent: str = ""
+    work_dir: str = ""
+    #: In memory only, never stored: why a running service left this remote record
+    #: unstarted at its restore (§4.11). Listed as paused; a later restore asks again.
+    dormant_reason: str = field(default="", compare=False)
+
+    @property
+    def remote(self) -> bool:
+        return self.transport == TRANSPORT_HTTP
 
     @property
     def key(self) -> tuple[str, str]:
         return (self.session_key, self.server)
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        doc: dict[str, Any] = {
             "session_key": self.session_key,
             "channel_id": self.channel_id,
             "server": self.server,
-            "register": self.register,
-            "initialize": self.initialize,
+        }
+        if self.remote:
+            doc.update(
+                transport=self.transport, url=self.url, agent=self.agent, work_dir=self.work_dir
+            )
+        else:
+            doc.update(register=self.register, initialize=self.initialize)
+        return doc | {
             "uris": list(self.uris),
             "private_backend": self.private_backend,
             "paused_reason": self.paused_reason,
@@ -148,7 +173,20 @@ class HolderRecord:
             return None
         if not raw.get("session_key") or not raw.get("server"):
             return None
-        register, initialize = raw.get("register"), raw.get("initialize")
+        transport, url = raw.get("transport", ""), raw.get("url", "")
+        agent, work_dir = raw.get("agent", ""), raw.get("work_dir", "")
+        register: Any = {}
+        initialize: Any = {}
+        if transport == TRANSPORT_HTTP:
+            if not isinstance(url, str) or not url:
+                return None
+            if not isinstance(agent, str) or not isinstance(work_dir, str):
+                return None
+        elif transport:
+            return None
+        else:
+            register, initialize, url = raw.get("register"), raw.get("initialize"), ""
+            agent, work_dir = "", ""
         uris, paused_uris = raw.get("uris", []), raw.get("paused_uris", {})
         if not isinstance(register, dict) or not isinstance(initialize, dict):
             return None
@@ -175,6 +213,10 @@ class HolderRecord:
                 u: r for u, r in paused_uris.items() if isinstance(u, str) and isinstance(r, str)
             },
             subscriptions=metas,
+            transport=transport,
+            url=url,
+            agent=agent,
+            work_dir=work_dir,
         )
 
 

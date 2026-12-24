@@ -1307,6 +1307,12 @@ _AUDIT_ONLY_READ_IDS: dict[str, str] = {
     # install that used Kiro CLI, to copy it into the grant vault. Audited per file on
     # every outcome, fail-closed on success (the file is dropped); logs no value or url.
     "mcp_grant_import.kiro_cli_sign_in": ".aws/sso/cache/<sha256(mcp_url)>.{token,registration}.json",
+    # A CONTENT read at a computed name: the remote resource holder
+    # (``mcp_gateway.resource_holder_http``) reads the access token the KAS engine
+    # stored for one subscribed url, before each connect and each ping, and sends
+    # it only to that url (rfc-mcp-resource-subscriptions §4.11.5). Read only,
+    # never written or logged; fail-closed on success.
+    "resource_holder_http.kas_grant": "<data_home>/kas/mcp-grants/.vault/secrets.enc",
 }
 
 

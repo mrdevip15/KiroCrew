@@ -494,6 +494,20 @@ class McpResourceSubscriptionsConfig:
             "pin one more is refused with a reason. Default 16.",
         ),
     )
+    remote_enabled: bool = field(
+        default=False,
+        metadata=_meta(
+            "Remote Server Subscriptions",
+            "Also let a session subscribe on a remote (url) MCP server it is signed "
+            "in to, not only on servers the gateway runs. Kiro Crew then holds one "
+            "connection per server and sign-in, and presents the sign-in the "
+            "session's chats keep; it never renews it, so a subscription pauses "
+            "when that sign-in expires unused. Needs Resource Subscriptions on. "
+            "Takes effect after a restart; a subscribe made after turning it off "
+            "is refused at once. Default False -- opt-in.",
+            restart=True,
+        ),
+    )
 
 
 @dataclass

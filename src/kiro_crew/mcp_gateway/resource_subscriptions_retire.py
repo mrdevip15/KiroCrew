@@ -21,7 +21,7 @@ import logging
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Awaitable, Callable, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable, Optional
 
 from kiro_crew.mcp_gateway.backend_wire import _log_safe_identifier, _tool_call_error_text
 from kiro_crew.mcp_gateway.resource_holder import HANDSHAKE_TIMEOUT_SECS
@@ -59,6 +59,30 @@ def set_active_service(service: Optional[ResourceSubscriptionService]) -> None:
     _ACTIVE = service
 
 
+def _remote_tokens() -> Any:
+    from kiro_crew.mcp_gateway.resource_holder_http import vault_token_reader
+
+    return vault_token_reader
+
+
+async def _remote_still_admitted(record: Any) -> bool:
+    """Whether the stored remote *record*'s session still has the same url entry."""
+    from kiro_crew.mcp_gateway.resource_holder_http import stored_entry
+
+    if not record.agent:
+        return False
+    entry = await asyncio.to_thread(
+        stored_entry, record.agent, record.server, record.work_dir, record.session_key
+    )
+    return entry is not None and not entry.unsupported and entry.url == record.url
+
+
+def _remote_connector() -> Any:
+    from kiro_crew.mcp_gateway.resource_holder_http import vetted_connector
+
+    return vetted_connector
+
+
 def active_service() -> Optional[ResourceSubscriptionService]:
     return _ACTIVE
 
@@ -71,6 +95,7 @@ async def start_active_service(
     session_is_closed: SessionClosedCheck = lambda _session_key: False,
     backends_shared: Callable[[], bool] = lambda: True,
     backend_spawn_wait_secs: float = HANDSHAKE_TIMEOUT_SECS,
+    remote_entry: Optional[Any] = None,
 ) -> ResourceSubscriptionService:
     """Start the process's service on the broker's socket.
 
@@ -87,6 +112,10 @@ async def start_active_service(
         session_is_closed=session_is_closed,
         backends_shared=backends_shared,
         probe_timeout_secs=backend_spawn_wait_secs,
+        remote_entry=remote_entry,
+        remote_tokens=_remote_tokens() if remote_entry is not None else None,
+        remote_connector=_remote_connector() if remote_entry is not None else None,
+        remote_still_admitted=_remote_still_admitted if remote_entry is not None else None,
     )
     # Bound before anything can emit: nothing does until ``start``.
     service._sink = sink(service)

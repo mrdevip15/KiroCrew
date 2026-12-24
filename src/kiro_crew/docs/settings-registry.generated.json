@@ -1067,6 +1067,14 @@
       "guidable": true
     },
     {
+      "id": "chat.file-preview-size",
+      "label": "File Preview Size",
+      "tab": "chat",
+      "route": "/settings/chat/sidepanel?highlight=chat.file-preview-size",
+      "hint": "The largest file the side panel opens whole. A longer file opens cut short and cannot be saved. Raise it to open and edit a large file, such as an HTML slide deck with embedded images.",
+      "guidable": true
+    },
+    {
       "id": "chat.folder-suggestions",
       "label": "Folder suggestions",
       "tab": "chat",

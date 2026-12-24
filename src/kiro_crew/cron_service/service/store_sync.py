@@ -638,8 +638,8 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     # Deferred import to avoid a circular dependency.
     from kiro_crew.atomic_write import fsync_dir
 
-    record_before = vouch_digest(self._dir) if unchecked else b""
-    if not publish_store(self._dir, self._path, document, unchecked=unchecked):
+    checked = publish_store(self._dir, self._path, document, unchecked=unchecked)
+    if not checked:
         # The record could not be checked, so this save signed none of its grants: they
         # wait, with the list it saves, for a load that checks the record (auto_vouch).
         hold_unchecked(self._dir, [*written, *self._jobs])
@@ -650,11 +650,12 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     # Refresh the (mtime_ns, size) fingerprint so _sync recognizes this as
     # our own write and does not reload it back over the in-memory state.
     self._record_fingerprint()
-    if unchecked and vouch_digest(self._dir) != record_before:
-        # This save changed the approval record its load could not check, so it may
-        # have dropped what stopped the check (a stale pending mark): the next sync
-        # reloads and checks every record again, as a restart would (auto_vouch). A
-        # later save before that load keeps the reload owed.
+    if (unchecked or not checked) and vouch_digest(self._dir) != b"unreadable":
+        # The list holds jobs a load or this save could not check: the next sync reloads
+        # and checks every record again, as a restart would (auto_vouch), before a writer
+        # edits one, whose edited record would match no signature. A later save before
+        # that load keeps the reload owed. An unreadable record changes the fingerprint
+        # itself once it can be read.
         self._vouch_recheck_owed = True
     if self._vouch_recheck_owed:
         self._reset_fingerprint()

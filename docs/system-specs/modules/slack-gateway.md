@@ -1032,7 +1032,8 @@ take the hold in `cli.main` after argument parsing.
   thread starts or ends between the two reads can appear in one and not the
   other, which changes a name and never the decision.
   `quiescence.assess` adds the queue and approval holders
-  (`queued_message_holders`, `pending_approval_holders`) and, only when
+  (`queued_message_holders`, `pending_approval_holders`; a card whose turn went on
+  without the answer is not counted, since it holds no work and never expires) and, only when
   something is counted, puts the merged list on `Quiescence.holders`: one entry
   per `(kind, name)`, longest running first, entries with no recorded start
   last. The counts decide; the holders describe them and change no admission

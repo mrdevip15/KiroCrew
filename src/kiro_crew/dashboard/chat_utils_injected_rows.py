@@ -517,6 +517,11 @@ SUBAGENT_HEALTH_PROMPT_KIND = "subagent_health_prompt"
 #: passed (``steer_queue._drop_stale_health_notices``).
 SUBAGENT_HEALTH_META = "subagentHealth"
 
+#: A person's answer to an approval card whose turn went on without it
+#: (``chat_turn/approval_defer.py``). It continues the request that made the call, so it
+#: drains as a ``recovery`` row, which opens no turn of its own.
+APPROVAL_ANSWERED_PROMPT_KIND = "approval_answered_prompt"
+
 #: The gateway prompts ``_ChatSlot.enqueue_or_run_prompt`` can carry, each mapped
 #: to the ``injectKind`` of the row it writes on the run arm and drains to when
 #: queued, so both arms draw the same row.
@@ -524,6 +529,7 @@ GATEWAY_PROMPT_INJECT_KINDS = {
     WORKFLOW_FOLLOWUP_KIND: "workflow",
     HEARTBEAT_PROMPT_KIND: "heartbeat",
     SUBAGENT_HEALTH_PROMPT_KIND: "subagent_health",
+    APPROVAL_ANSWERED_PROMPT_KIND: "recovery",
 }
 
 #: Provenance banner wrapped around every app-originated message. Structural

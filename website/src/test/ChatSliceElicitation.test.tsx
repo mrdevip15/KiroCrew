@@ -65,6 +65,20 @@ describe('chatSlice elicitation rows', () => {
     expect(s.messages.map(m => m.role)).toEqual(['user', 'elicitation', 'assistant'])
   })
 
+  it('an approval card that outlives its turn is retired once the refreshed page no longer lists it', () => {
+    // A gateway restart drops the open card and has no frame left to send for it.
+    const store = makeStore()
+    store.dispatch(setActiveSlot('A'))
+    const user = msg({ role: 'user', content: 'go', ts: '2026-01-01T00:00:00Z', meta: { mid: 'm-u' } })
+    const card = msg({ role: 'permission', content: 'make deploy', ts: '2026-01-01T00:00:01Z', meta: { approval_id: 'late-1', mid: 'm-p', outlives_turn: '1' } })
+    const reply = msg({ role: 'assistant', content: 'done', ts: '2026-01-01T00:00:02Z', meta: { mid: 'm-a' } })
+    store.dispatch(replaceMessages([user, card, reply]))
+    const refreshed = (rows: ChatMessage[]) => chatReducer(chat(store), lifecycle('chat/refreshSlot/fulfilled', 'A', detail('A', rows, { liveFrameSeqAtDispatch: chat(store).liveFrameSeq ?? 0 })))
+      .messages.find(m => m.role === 'permission')?.meta?.resolved
+    expect(refreshed([user, card, reply])).toBeUndefined()
+    expect(refreshed([user, reply])).toBe('stale')
+  })
+
   it('a PENDING elicitation card the refreshed page no longer lists is retired as stale, not left actionable', () => {
     // The gateway keeps an open ask in its tail; its absence means it was
     // answered or expired while this tab was away.

@@ -916,6 +916,9 @@ export default [
               // above. Matched with `startsWith` and sliced off before render;
               // byte-identical to HOOK_HALTED_RECOVERY_PREFIX in state.py.
               '^\\[Stop-hook nudge cap reached\\]$',
+              // Leads the prompt that tells the agent of a late approval answer, enumerated
+              // for the same reason; byte-identical to APPROVAL_ANSWERED_PREFIX in deferred_approvals.py.
+              '^\\[Approval answered\\]$',
               // The knowledge envelope's close marker, enumerated for the same
               // closed-set reason. `expandKnowledgeBlock` writes it into the
               // model-facing wire text (`pages/chat/useKnowledgeFetch.ts`), so it

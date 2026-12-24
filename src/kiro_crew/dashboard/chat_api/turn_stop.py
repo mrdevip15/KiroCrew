@@ -59,6 +59,9 @@ def _reject_pending_approvals(slot: _ChatSlot) -> None:
     bar survives a history reload and every button on it answers
     ``404 no pending approval`` — an approval card the user cannot action.
     """
+    from kiro_crew.dashboard.deferred_approvals import drop_late_answers
+
+    drop_late_answers(slot)
     for aid, fut in list(slot._approval_futures.items()):
         if not fut.done():
             # Mark BEFORE resolving. Resolving can wake the runner immediately,

@@ -9,7 +9,8 @@ stays armed and does not fire (:func:`holds`). The next turn that is not a re-ru
 a Continue, puts the reports back at the head of the queue (:func:`release`), and that
 turn's end delivers them. A discarded conversation drops them and the synthesis they
 armed (:func:`drop`); the hold stays for that next turn, since a child of the dropped
-conversation may still report. A tab bound to another session since the Stop drops
+conversation may still report. The open approval cards of that conversation close with it.
+A tab bound to another session since the Stop drops
 what it held at its next drain, report or turn (:func:`end_if_rebound`).
 """
 
@@ -19,6 +20,7 @@ import json
 import logging
 from typing import Any
 
+from kiro_crew.dashboard import deferred_approvals
 from kiro_crew.dashboard.chat_runner import (
     _REPLAYS_COMPLETION_KEY,
     settle_drained_subagent_notices,
@@ -186,7 +188,10 @@ def drop(state: Any, slot: Any, queue_ids: set[str] | None = None) -> None:
     """A discarded conversation: drop what was held for it (only *queue_ids*, when
     given), settling its delivery as a drained queue's (``settle_drained_subagent_notices``),
     and, once nothing is held, the synthesis it kept armed, as
-    ``_drop_single_turn_synthesis`` consumes one."""
+    ``_drop_single_turn_synthesis`` consumes one. With the whole conversation go its open
+    approval cards and the late answers to them."""
+    if queue_ids is None:
+        deferred_approvals.retire_cut_cards(slot, ())
     taken = take(slot, queue_ids)
     if taken:
         settle_drained_subagent_notices(

@@ -299,6 +299,8 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
   // the fork it runs forks the active chat, not a split-view pane's. The paired
   // refusal belongs to this Tool: occurrence even when another call reuses its id.
   const cronForkOffer = !bg && refusedRow?.meta?.fork_offer === 'cron'
+  // Declined only because its approval card was still open: no rule refused it.
+  const waitedForApproval = refusedRow?.meta?.host_decline_cause === 'approval_deferred'
   const autoDenyReason = extractDenyDetail(denySibling)
   const autoDenyNotice = extractDenyNotice(denySibling)
 
@@ -318,6 +320,7 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
       isAutoDenied: !rejected && autoDenied,
       autoDenyReason,
       autoDenyNotice,
+      waitedForApproval,
       cronForkOffer,
       purpose: e.purpose || '',
       input: e.input || (typeof message.meta?.input === 'string' ? message.meta.input : ''),
@@ -368,6 +371,7 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
     isAutoDenied: !rejected && autoDenied,
     autoDenyReason,
     autoDenyNotice,
+    waitedForApproval,
     cronForkOffer,
     purpose: (message.meta?.purpose as string) || '',
     // Persisted meta is served whole by the server (_tool_meta caps at 1 MB,
@@ -577,7 +581,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   const noticeServer = (message.meta?.mcp_server as string | undefined) || ''
 
   // Every store fact this row draws, in ONE subscription (selectToolRowView).
-  const { effectiveId, isDone, isRejected, isAutoDenied, autoDenyReason, autoDenyNotice, cronForkOffer, purpose, input, output, inputCut, outputCut, auto, ts, executionStartedAt, hasEntry, isShell, toolKind, toolName, trustedToolName, mcpServer, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir } =
+  const { effectiveId, isDone, isRejected, isAutoDenied, autoDenyReason, autoDenyNotice, waitedForApproval, cronForkOffer, purpose, input, output, inputCut, outputCut, auto, ts, executionStartedAt, hasEntry, isShell, toolKind, toolName, trustedToolName, mcpServer, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir } =
     useAppSelector(s => selectToolRowView(s, slot, message, toolCallId, label, crewItemsOverlay), sameToolRowView)
 
   const isRun = runMembers.length > 1
@@ -970,7 +974,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // renders through ErrorNotice below rather than as the details output.
   const denyOutput = autoDenyNotice
     ? ''
-    : [i18nT('pages.chat.toolCallLine.blocked_by_security_policy'), autoDenyReason]
+    : [i18nT(waitedForApproval ? 'pages.chat.toolCallLine.did_not_run_waiting_for_approval' : 'pages.chat.toolCallLine.blocked_by_security_policy'), autoDenyReason]
       .filter(Boolean)
       .join('\n')
 

@@ -36,6 +36,7 @@ from kiro_crew.dashboard.chat_utils import (
     variant_from_row,
 )
 from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
+from kiro_crew.dashboard.deferred_approvals import retire_cut_cards
 from kiro_crew.dashboard.handlers import source_providers
 from kiro_crew.dashboard.kiro_readiness import (
     refuse_rerun_after_signed_out_turn,
@@ -171,7 +172,8 @@ PERSON_REQUEST_META_KEY = "personRequest"
 #: one of them: it states a fact true when it was sent (the gateway checks that at
 #: dispatch), and a rerun would dispatch the stored text with no such check.
 _RERUN_INJECT_KINDS = frozenset({*GATEWAY_PROMPT_INJECT_KINDS.values(), "synthesis"}) - {
-    "subagent_health"
+    "subagent_health",
+    "recovery",
 }
 
 
@@ -475,6 +477,8 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         # replaces, above the new one, and stay when the swap retires that reply:
         # ``replacing`` was captured above, before these rows existed.
         request_row = msgs[u_idx]
+        # The new turn asks for its own approvals, before the swap retires those rows.
+        retire_cut_cards(slot, slot.messages[: u_idx + 1])
         flush_restored_hold(slot, logger=logger)
         task = asyncio.create_task(
             _run_chat(
@@ -1426,6 +1430,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     if slot._question_pending.pop(question_id, None) is not None
                 ]
                 slot.messages = prospective_slot.messages + arrived_rows
+                retire_cut_cards(slot, slot.messages)
                 withdraw_put_backs(state, slot, gone)
                 delivered_pending_ids = pre_await_pending_ids - {id(row) for row in slot._pending}
                 slot._pending[:] = [

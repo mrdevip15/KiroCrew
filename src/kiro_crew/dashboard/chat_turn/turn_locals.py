@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import _TurnDiedNote
     from kiro_crew.dashboard.chat_turn.turn_stats import _FirstVisibleClock
     from kiro_crew.dashboard.chat_utils import RecoveryProvenance
+    from kiro_crew.dashboard.deferred_approvals import LateAnswer
     from kiro_crew.dashboard.deny_override import DenyOverrideOffer
     from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
     from kiro_crew.dashboard.responsive_chat import ResponsiveTurn
@@ -174,6 +175,11 @@ class _ChatTurn:
     _applied_turn_effort: "str"
     _auth_required: "bool"
     _batch_cascade_steered: "bool"
+    # This turn went on without an answer to an approval card, and nobody has answered
+    # one since: a further card is not waited for (``approval_defer``).
+    _approval_deferred: "bool"
+    # The yeses each of this turn's calls had, by tool call id (``approval_defer``).
+    _call_yeses: "dict[str, list[tuple[str, LateAnswer]]]"
     _builtin_identity_trusted: "bool"
     _child_lf_warning: "str"
     _compact_after_turn_noticed: "bool"

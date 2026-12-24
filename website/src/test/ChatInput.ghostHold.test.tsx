@@ -65,7 +65,7 @@ import type { RootState } from '../store'
 const defaultProps = { value: '', onChange: vi.fn(), onSend: vi.fn() }
 
 // A security-rule override card whose tool row is `tc-1`.
-function stateWithOverrideCard(): Partial<RootState> {
+function stateWithOverrideCard(meta: Record<string, unknown> = {}): Partial<RootState> {
   return {
     chat: {
       activeSlot: 'slot-1',
@@ -85,6 +85,7 @@ function stateWithOverrideCard(): Partial<RootState> {
             deny_override_rule: 'chmod 777.*',
             deny_override_reason: 'Blocked by security policy: chmod 777.*',
             deny_override_command: 'chmod -R 777 build/output',
+            ...meta,
           },
         },
       ],
@@ -150,6 +151,21 @@ afterEach(() => {
 })
 
 describe('ChatInput approval ghost at the bottom of a short transcript', () => {
+  it('keeps the message box beside a card that outlives its turn', () => {
+    const { unregister } = offscreenPill()
+    const { pane, host } = mountPane()
+    try {
+      renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard({ outlives_turn: '1' })), container: host })
+      act(() => { vi.advanceTimersByTime(200) })
+      // The row is out of view, so the card still offers the way back to it.
+      expect(ghostShown()).toBe(true)
+      expect(screen.getByRole('textbox')).toBeInTheDocument()
+    } finally {
+      pane.remove()
+      unregister()
+    }
+  })
+
   it('keeps the ghost when its own fold brings the tool row into view, and drops it once the reader scrolls the transcript', () => {
     const { pill, unregister } = offscreenPill()
     const { pane, scroller, host } = mountPane()

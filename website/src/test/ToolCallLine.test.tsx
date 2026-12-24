@@ -975,6 +975,27 @@ describe('ToolCallLine auto-denied detection', () => {
     expect(screen.queryByText('User denied tool execution')).toBeFalsy()
   })
 
+  it('says a call its open approval card held back was waiting, not blocked by a policy', () => {
+    const pill = toolMsg({ meta: { tool_call_id: 'tc_wait' } })
+    const denySibling: ChatMessage = {
+      role: 'tool',
+      content: 'Refused: make deploy (waiting for approval)',
+      cls: 'msg msg-tool',
+      meta: { tool_call_id: 'tc_wait', host_decline_cause: 'approval_deferred' },
+    }
+    const store = createTestStore({
+      chat: {
+        messages: [pill, denySibling],
+        toolLog: [{ type: 'tool', text: 'make deploy', tool_call_id: 'tc_wait', output: '', ts: 1 }],
+        slotRunning: false,
+      } as unknown as ChatState,
+    })
+    renderWithProviders(<ToolCallLine message={pill} />, { store })
+    fireEvent.click(screen.getByRole('button', { name: /show details/i }))
+    expect(screen.getByText('Did not run: it was waiting for approval')).toBeInTheDocument()
+    expect(screen.queryByText(/blocked by security policy/i)).toBeNull()
+  })
+
   it('keeps the green success state when no 🚫 sibling exists', () => {
     const store = createTestStore({
       chat: {

@@ -234,6 +234,16 @@ describe('parseRecoveryMessage', () => {
     expect(promise?.body.startsWith('[')).toBe(false)
   })
 
+  it('labels the prompt that passes on a late approval answer', () => {
+    const answered = parseRecoveryMessage('[Approval answered]\nThe person approved the call that was waiting for approval:\nmake deploy')
+    expect(answered?.kind).toBe('approval_answered')
+    expect(answered?.title).toBe('Approved')
+    expect(answered?.chip).toBe('make deploy')
+    expect(answered?.body.startsWith('[')).toBe(false)
+    const refused = parseRecoveryMessage('[Approval answered]\nThe person rejected the call that was waiting for approval:\nmake deploy')
+    expect(refused?.title).toBe('Rejected')
+  })
+
   it('labels a post-compaction continuation without blaming a backend fault', () => {
     // Verbatim opener from chat_utils._COMPACTION_CONTINUE_MSG.
     const compaction = parseRecoveryMessage(

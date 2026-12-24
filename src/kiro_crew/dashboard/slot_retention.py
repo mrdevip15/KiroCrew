@@ -365,16 +365,26 @@ def foreground_slot_keys(state: "DashboardState") -> set[str]:
     return set(slots.values()) if isinstance(slots, dict) else set()
 
 
-def has_pending_approval(state: "DashboardState", slot: "_ChatSlot") -> bool:
+def has_pending_approval(
+    state: "DashboardState", slot: "_ChatSlot", *, skip_deferred: bool = False
+) -> bool:
     """Whether *slot* waits on an approval, its own or a coordinator one routed to it.
+
+    With *skip_deferred*, a card whose turn went on without the answer does not count:
+    no work waits on it, and it has no deadline.
 
     A coordinator approval (a child's gateway approval routed to its parent)
     writes no transcript row and does not make the parent ``running``, so only
     ``pending_coordinator_approvals`` shows it. Closing the slot would reject it.
     A registry that cannot answer counts as pending.
     """
+    from kiro_crew.dashboard.deferred_approvals import is_deferred  # circular: state
+
     futures = getattr(slot, "_approval_futures", None) or {}
-    if any(not fut.done() for fut in futures.values()):
+    if any(
+        not fut.done() and not (skip_deferred and is_deferred(slot, rid, fut))
+        for rid, fut in futures.items()
+    ):
         return True
     pending_for = getattr(state, "pending_coordinator_approvals", None)
     if not callable(pending_for):

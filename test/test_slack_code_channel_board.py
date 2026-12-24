@@ -1228,7 +1228,9 @@ def test_raising_and_answering_an_approval_refreshes_the_board(monkeypatch):
     monkeypatch.setattr(board_pkg, "note_session_turn", lambda key: noted.append(key))
 
     async def go():
-        fake = SimpleNamespace(key="chat-w1", _approval_futures={}, _approval_instances={})
+        fake = SimpleNamespace(
+            key="chat-w1", _approval_futures={}, _approval_instances={}, _deferred_approvals={}
+        )
         future = asyncio.get_running_loop().create_future()
         slot_turns.register_approval(fake, "r1", future, {})
         assert noted == ["chat-w1"]

@@ -602,6 +602,8 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # the same turn gets its own notice.
     _batch_cascade_steered = False
     turn._batch_cascade_steered = _batch_cascade_steered
+    turn._approval_deferred = False
+    turn._call_yeses = {}
     # Track how deep an unbroken hook-continuation run is, so the Stop hook can
     # see it: each consecutive hook continuation is one deeper; any other turn
     # (a real user message, a refusal recovery) breaks the run and resets it.

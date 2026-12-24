@@ -244,7 +244,11 @@ def queued_message_count(orchestrator: Any) -> int:
 
 
 def pending_approval_holders(orchestrator: Any) -> list[Holder]:
-    """Approval cards waiting for a person, by slot; typed-reply prompts as a count."""
+    """Approval cards that hold work, by slot; typed-reply prompts as a count.
+
+    A card whose turn went on without the answer holds none and never expires, so
+    counting it would hold every idle restart until someone answers.
+    """
     held: list[Holder] = []
     state = getattr(orchestrator, "dashboard_state", None)
     if state is not None:
@@ -253,7 +257,7 @@ def pending_approval_holders(orchestrator: Any) -> list[Holder]:
 
         for key, slot in _slot_items(state):
             try:
-                if has_pending_approval(state, slot):
+                if has_pending_approval(state, slot, skip_deferred=True):
                     held.append(Holder(work_holders.APPROVAL, str(key)))
             except Exception:
                 logger.warning("quiescence: slot approval probe failed", exc_info=True)

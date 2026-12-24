@@ -234,7 +234,7 @@ def _chat_state(provider, slot, *, queued: int = 0) -> SimpleNamespace:
 
 
 def test_a_running_chat_turn_is_one_entry_under_its_slot_key(orch, monkeypatch):
-    monkeypatch.setattr(slot_retention, "has_pending_approval", lambda _state, _slot: False)
+    monkeypatch.setattr(slot_retention, "has_pending_approval", lambda _state, _slot, **_kw: False)
     provider = SimpleNamespace(has_active_turn=lambda: True)
     slot = SimpleNamespace(key="chat-95", task=_Task(), _task_started_at=100.0, _queue=[])
     # The provider is filed under the session key, the task under the slot key.
@@ -254,7 +254,7 @@ def test_a_running_chat_turn_is_one_entry_under_its_slot_key(orch, monkeypatch):
 
 
 def test_a_channel_born_slot_and_its_channel_turn_are_one_entry(orch, monkeypatch):
-    monkeypatch.setattr(slot_retention, "has_pending_approval", lambda _state, _slot: False)
+    monkeypatch.setattr(slot_retention, "has_pending_approval", lambda _state, _slot, **_kw: False)
     provider = SimpleNamespace(has_active_turn=lambda: True)
     slot = SimpleNamespace(
         key="slack-1700", linked_session_key="slack:1700.5", task=None, _queue=[]
@@ -308,7 +308,7 @@ def test_work_of_different_kinds_stays_separate(orch):
 
 
 def test_eight_holders_list_five_and_say_how_many_more(orch, monkeypatch):
-    monkeypatch.setattr(slot_retention, "has_pending_approval", lambda _state, _slot: False)
+    monkeypatch.setattr(slot_retention, "has_pending_approval", lambda _state, _slot, **_kw: False)
     slots = {
         f"chat-{i}": SimpleNamespace(key=f"chat-{i}", task=_Task(), _queue=[]) for i in range(8)
     }
@@ -341,7 +341,7 @@ def test_holders_are_listed_longest_running_first_and_unnamed_work_is_one_count(
 
 
 def test_no_entry_carries_message_text_a_title_or_a_path(orch, monkeypatch):
-    monkeypatch.setattr(slot_retention, "has_pending_approval", lambda _state, _slot: True)
+    monkeypatch.setattr(slot_retention, "has_pending_approval", lambda _state, _slot, **_kw: True)
     provider = SimpleNamespace(has_active_turn=lambda: True)
     slot = SimpleNamespace(
         key="chat-95",

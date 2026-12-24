@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import { Anchor, ChevronRight, Info, Layers, RotateCcw, TriangleAlert } from 'lucide-react'
+import { Anchor, ChevronRight, Info, Layers, MessageSquareReply, RotateCcw, TriangleAlert } from 'lucide-react'
 
 import { i18nT } from '../../i18n/t'
 import { DENY_REASON_MARKER } from '../../utils/denyReason'
@@ -33,6 +33,7 @@ export type RecoveryKind =
   | 'posttoken'
   | 'empty'
   | 'promise_only'
+  | 'approval_answered'
   | 'compaction'
   | 'manual'
   | 'refusal_fallback'
@@ -71,6 +72,9 @@ const PREFIXES: ReadonlyArray<[RecoveryKind, string]> = [
   ['posttoken', '[Interrupted turn — automatic recovery]'],
   ['empty', '[Empty response — automatic recovery]'],
   ['promise_only', '[Unfinished action — automatic recovery]'],
+  // Not a recovery: a person answered an approval card after its turn had gone on
+  // without the answer, and this prompt tells the agent.
+  ['approval_answered', '[Approval answered]'],
   // The context window filled mid-turn, the backend summarized, and the turn
   // then ended without finishing the request. Distinct from `posttoken`: nothing
   // errored and nothing was lost — the earlier messages were deliberately
@@ -214,6 +218,19 @@ export function parseRecoveryMessage(content: string): ParsedRecovery | null {
     }
   }
 
+  if (kind === 'approval_answered') {
+    // The gateway's own wording: the answer on the first line, the call on the next.
+    const [answer = '', call = ''] = body.split('\n')
+    return {
+      kind,
+      title: answer.startsWith('The person rejected')
+        ? i18nT('pages.chat.recoveryCard.approval_answered_no')
+        : i18nT('pages.chat.recoveryCard.approval_answered_yes'),
+      detail: '',
+      chip: call,
+      body,
+    }
+  }
   if (kind === 'promise_only') {
     // The turn announced an immediate action ("I'll do that now") then yielded
     // without doing it. Title states the event; detail names the cause + the one
@@ -569,6 +586,7 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
     kind === 'posttoken' ||
     kind === 'empty' ||
     kind === 'promise_only' ||
+    kind === 'approval_answered' ||
     kind === 'compaction' ||
     kind === 'manual' ||
     kind === 'refusal_fallback' ||
@@ -587,9 +605,11 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
         ? Info
         : kind === 'hook'
           ? Anchor
-          : routine
-            ? RotateCcw
-            : TriangleAlert
+          : kind === 'approval_answered'
+            ? MessageSquareReply
+            : routine
+              ? RotateCcw
+              : TriangleAlert
 
   return (
     <div

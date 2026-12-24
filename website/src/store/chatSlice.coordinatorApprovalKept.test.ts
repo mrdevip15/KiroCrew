@@ -184,3 +184,49 @@ describe('a pending coordinator approval stays on its chat (#28691)', () => {
     expect(pendingId(store, PARENT)).toBeUndefined()
   })
 })
+
+/** A chat-runner card whose turn went on without the answer: the server keeps it open
+ *  and says so on its row (`outlives_turn`) and on the chat's row. */
+describe('a card that outlives its turn stays answerable', () => {
+  const cls = JSON.stringify({ request_id: 'late-1', tool_input: 'make deploy', outlives_turn: '1' })
+  const card = { slot: PARENT, role: 'permission', content: 'make deploy', cls, ts: ts(5), meta: { mid: 'p-1' } } as const
+
+  beforeEach(() => {
+    detail.mockReset()
+  })
+
+  it.each([['the open chat', true], ['a background chat', false]])('through a later message in %s', async (_name, open) => {
+    detail.mockResolvedValue(parentPage() as never)
+    const store = makeStore()
+    if (open) await store.dispatch(switchSlot(PARENT))
+    store.dispatch(sseChatMessage(card))
+    store.dispatch(sseChatMessage({ slot: PARENT, role: 'user', content: 'next', ts: ts(6), meta: { mid: 'u-2' } }))
+    expect(pendingId(store, PARENT)).toBe('late-1')
+
+    store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'late-1', slot: PARENT, mid: 'p-1' }, decision: 'approved' }))
+    expect(pendingId(store, PARENT)).toBeUndefined()
+  })
+
+  it('through opening the chat after its turn ended', async () => {
+    detail.mockResolvedValue(parentPage([
+      { role: 'permission', content: 'make deploy', ts: ts(2), meta: { mid: 'p-1', approval_id: 'late-1', tool_input: 'make deploy', outlives_turn: '1' } },
+      { role: 'permission', content: 'ls', ts: ts(3), meta: { mid: 'p-2', approval_id: 'gone-1', tool_input: 'ls' } },
+    ]) as never)
+    const store = makeStore()
+    await store.dispatch(switchSlot(PARENT))
+    expect(pendingId(store, PARENT)).toBe('late-1')
+  })
+
+  it('when it is older than the loaded page', async () => {
+    detail.mockResolvedValue(parentPage() as never)
+    const store = makeStore()
+    await store.dispatch(switchSlot(PARENT))
+    const info = { origin: 'native', tool: 'make deploy', tool_input: 'make deploy', tool_kind: 'execute', request_id: 'late-1', request_mid: 'p-1', outlives_turn: '1', card: { tool_input: 'make deploy', outlives_turn: '1', soft_confirm_always: '1' } }
+    const at = (over: object) => ({ ...store.getState(), dashboard: { slots: [{ key: PARENT, pending_approval_info: { ...info, ...over } }] } }) as never
+    const state = at({})
+    const shown = selectSlotPendingApproval(state, PARENT)
+    expect(shown).toMatchObject({ role: 'permission', content: 'make deploy', meta: { approval_id: 'late-1', mid: 'p-1', soft_confirm_always: '1' } })
+    expect(selectSlotPendingApproval(state, PARENT)).toBe(shown)
+    expect(selectSlotPendingApproval(at({ outlives_turn: undefined }), PARENT)).toBeNull()
+  })
+})

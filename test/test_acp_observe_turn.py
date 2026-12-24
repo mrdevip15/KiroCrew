@@ -19,6 +19,7 @@ import pytest
 
 from kiro_crew.acp.kas_wire import KIND_TURN_END, KIND_TURN_START, turn_boundary
 from kiro_crew.acp.runtime import AcpRuntime, AcpSessionHandle
+from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     EVENT_COMPLETE,
@@ -28,6 +29,7 @@ from kiro_crew.acp.types import (
     METHOD_REQUEST_PERMISSION,
     METHOD_SESSION_UPDATE,
     STOP_REASON_END_TURN,
+    JsonRpcMessage,
 )
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
@@ -304,5 +306,40 @@ async def test_prompt_still_drains_leftovers_and_ends_on_its_response():
         await await_until(driver, what="the prompted turn ending")
         assert "".join(e.text for e in events if e.kind == EVENT_TEXT_CHUNK) == "answer more"
         assert any(m.get("method") == METHOD_PROMPT for m in _written(proc))
+    finally:
+        await _stop(task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stray",
+    [
+        {"jsonrpc": "2.0", "id": 4242, "result": {}},
+        _update({"sessionUpdate": "usage_update", "used": 10, "size": 100, "cost": {"amount": 1}}),
+    ],
+    ids=["a-steers-late-answer", "a-usage-update"],
+)
+async def test_a_jobs_wake_ends_on_its_turn_end_and_on_no_other_frame(stray: dict):
+    """A notice steered into a job's wake is answered inside it; the agent then goes on."""
+    rt, _reader, _proc, handle, task = await _session()
+    try:
+        for frame in (
+            _info(KIND_TURN_START),
+            _text("The build is done. "),
+            stray,
+            _text("Now the rest."),
+            _info(KIND_TURN_END, stopReason="end_turn"),
+        ):
+            handle._queue.put_nowait(JsonRpcMessage.from_dict(frame))
+        events = []
+
+        async def drive():
+            async for ev in handle._dispatch_events(AGENT_STARTED_REQUEST_ID, default_timeout()):
+                events.append(ev)
+
+        await await_until(asyncio.ensure_future(drive()), what="the wake ending")
+        text = "".join(e.text for e in events if e.kind == EVENT_TEXT_CHUNK)
+        assert text == "The build is done. Now the rest."
+        assert [e.stop_reason for e in events if e.kind == EVENT_COMPLETE] == [STOP_REASON_END_TURN]
     finally:
         await _stop(task)
